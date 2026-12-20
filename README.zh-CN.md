@@ -17,9 +17,52 @@ Bellbird 是一款开源的 Android 朗读引擎，语音推理 100% 离线运�
 [▶ 试听《秋风旧信》](https://keanji-x.github.io/bellbird/?track=0#listen)
 
 > [!NOTE]
-> **小米 18 / SM8950（Hexagon V85）适配分支。** 本分支为骁龙 8 Elite Gen 6（Android 17）补齐 Full-NPU 支持，已在小米 18（`M261DB`）实测：5 个 V85 子图全部运行在 `qnn-htp-v85`，同一段中文从 **CPU 13.08 s 降到 NPU 7.96 s**，CPU/NPU 离线识别 CER 均为 0.0。
+> **小米 18 / SM8950（Hexagon V85）适配与优化分支 — 已发布 `v0.4.0-xiaomi18.2`。** 本分支为骁龙 8 Elite Gen 6（`SM8950` / `soc_id=735` / Hexagon V85，Android 17）补齐 Full-NPU 支持并完成全链路性能优化。已在小米 18（`M261DB`）实测：5 个 V85 子图全部启用 **`QnnHtpShared` 零拷贝**运行在 `qnn-htp-v85`，**`1.0×` 流式 RTF 从 `0.907 → 0.744`（`0` 断流）**，**`1.5×` 流式 RTF 从 `1.403`（`113` 次断流）→ `0.739`（`0` 断流）**，SenseVoice 盲测 **`CER = 0.0`**。
 >
-> 本仓库当前**只包含源码**，已构建的 APK 与模型资产未在 Releases 发布。详见 **[小米 18 适配与构建说明](XIAOMI18.md)**。
+> 前往 **[GitHub Releases `v0.4.0-xiaomi18.2` ↗](https://github.com/tgcsjk/bellbird-for-XiaoMI18/releases/tag/v0.4.0-xiaomi18.2)** 下载分离版 **Core 主程序 APK + 签名 V85 `.bbpack` 模型包**（或可选的一体化 APK）。完整技术说明与源码构建步骤见 **[XIAOMI18.md](XIAOMI18.md)**。
+
+## 小米 18（SM8950 / Hexagon V85）专属发布 `v0.4.0-xiaomi18.2`
+
+本分支 Release **分别提供轻量主程序 APK 与独立签名模型包**（同时保留一体化直装 APK 可选）：
+
+| 文件 | 大小 | 说明 | SHA-256 |
+|---|---|---|---|
+| `bellbird-v0.4.0-xiaomi18.2-qcom-arm64.apk` | `27.5 MiB` | **Core 轻量主程序 APK（推荐）**——含 QNN ABI v3 插件与 V85 运行库，不含模型权重，需搭配下方 `.bbpack` 使用 | `2a6524d9966bfcca9f3fb9ee4e5443a350bd85d168bfb5144ababdc3494b7596` |
+| `bellbird-model-v0.4.0-xiaomi18.2-sd8eliteg6-v85.bbpack` | `1342.7 MiB` | **优化版 V85 Full-NPU 模型包**——slim `.qtts` + 5 个 V85 子图（`kv_max_seq=256`），Ed25519 签名校验 | `e178e686512d0d5b12665f0fa5503a34c76366bc797fcbb8990946cdfb7e7523` |
+| `Bellbird-v0.4.0-xiaomi18.2-VoxCPM2-FullNPU-v85-arm64.apk` | `1370.2 MiB` | **All-in-One 一体化 APK（可选）**——单包内嵌模型与 V85 图，适合懒人直装 | `d0894c43316001d0f4fbd2246a606086678e3d9f196fc96569ff3d2abc142630` |
+| `SHA256SUMS.txt` | `352 B` | 全部产物的 SHA-256 校验清单 | — |
+
+### 小米 18 实测对比（`M261DB`, Android 17, `SM8950` / `v85`）
+
+| 指标（round 2 命中 KV 缓存，默认 `--accel-perf balanced`） | 初版 `v0.4.0-xiaomi18.1` (`v85-final`) | 优化版 `v0.4.0-xiaomi18.2` (`v85-opt`) | 变化 |
+|---|---|---|---|
+| **1.0× 流式 RTF / TTFA / 断流** | `0.9071` / `528 ms` / `1` | **`0.7436`** / **`374 ms`** / **`0`** | 保持低功耗 `Balanced` |
+| **1.5× 流式 RTF / TTFA / 断流** | `1.4027` / `520 ms` / `113` | **`0.7391`** / **`317 ms`** / **`0`** | 仅冷态自动升 `Sustained` |
+| **LM 单 patch 耗时（Balanced / Sustained）** | `70.3 / 50.5 ms` | **`47.8 / 32.5 ms`** | **-32% / -36%** |
+| **AudioVAE 单 patch 耗时（stream-sim / App 实测）** | `72.3 / 53.1 ms` | **`45.9–48.7 / 33.2 ms`** | **-33% / -38%** |
+| **峰值内存 RSS（流式 / synth）** | `753 / 887 MB` | **`707 / 793 MB`** | **-46 ~ -94 MB** |
+| **V85 图体积** | `1467.86 MiB` | **`1274.90 MiB`** | **-192.96 MiB (-13.15%)** |
+| **E2E `synth`（`Sustained`, 11.84 s 音频）** | `8.06 s` (RTF `0.6804`) | **`6.13 s`** (RTF **`0.5176`**) | 较 CPU (`13.08 s`) 提速 **2.13×** |
+| **SenseVoice 盲测 CER** | `0.0` | **`0.0`**（`pinyin_ser=0.0`，无削波） | 零精度回退 |
+
+### 快速安装（小米 18）
+
+- **方式一（推荐 · APK 与模型分离，后续升级主程序免重下模型）：**
+  1. 安装 `bellbird-v0.4.0-xiaomi18.2-qcom-arm64.apk`。
+  2. 将 `bellbird-model-v0.4.0-xiaomi18.2-sd8eliteg6-v85.bbpack` 下载到手机存储，打开 Bellbird → 选择 **「本地导入 / Local Folder」** 选中该 `.bbpack` 文件。
+  3. 等待验签与加载完成（首页显示 **NPU**），然后点击「设为手机朗读引擎」。
+- **方式二（单包直装）：** 直接安装 `Bellbird-v0.4.0-xiaomi18.2-VoxCPM2-FullNPU-v85-arm64.apk`。
+- **HyperOS 后台防冻结设置：** 在「应用信息 → Bellbird」中开启 **自启动**，并将 **省电策略 / 后台运行** 设为 **无限制**，避免切到阅读器后被小米 `PowerKeeper` 冻结进程。
+
+### AI 协作模型说明
+
+本仓库的小米 18 适配、卡顿根因排查、`QnnHtpShared` 零拷贝实现、V85 图量化优化及文档整理由以下 AI 模型协同完成：
+
+- **Google Antigravity（Orchestrator）**
+  - 规划模型：**Gemini 4 Neon (XHigh)**（`gemini-4-neon-xhigh`）
+  - 执行与子代理模型：**Gemini Helium (High)**（`gemini-helium-high`）
+- **GPT-6.3 Astra**
+- **DeepSeek-V4.1 Flash**
 
 ## 下载与安装
 

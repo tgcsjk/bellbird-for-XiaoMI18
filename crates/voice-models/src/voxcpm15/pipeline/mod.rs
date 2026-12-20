@@ -778,14 +778,10 @@ impl VoxCpm15Pipeline {
                 let _ = ar_pool.pin_caller_slot();
 
                 let mut voc_pool = if htp_offloaded {
-                    // Keep AudioVAE on the sustained Perf cluster as well (single dedicated Perf
-                    // core when available -> 0 worker threads, 0 spin barriers, 0 Prime core heat).
-                    let perf_mask = profile.cooperative_mask(true);
-                    let voc_cores = if perf_mask.len() > ar_pool.core_ids().len() {
-                        vec![perf_mask[ar_pool.core_ids().len()]]
-                    } else {
-                        perf_mask.into_iter().take(1).collect()
-                    };
+                    // Keep AudioVAE on dedicated sustained Perf cores (up to 2 free cores after
+                    // `ar_pool`, shrinking to 1 on Severe/Critical thermal levels -> 0 Prime heat).
+                    let voc_cores =
+                        select_htp_vocoder_cores(&profile, ar_pool.core_ids().len(), level());
                     ClusterThreadPool::with_cores(ClusterRole::PerfSteady, voc_cores)
                 } else {
                     let (_, voc_threads) =
@@ -1227,11 +1223,12 @@ impl VoxCpm15Pipeline {
                         if active_prompt.is_none() && !is_custom_voice {
                             active_prompt = shared.get_prompt_snapshot(&prompt_key);
                         }
-                        let perf_hint = if htp_offloaded && level() < ThermalLevel::Moderate {
-                            htp_perf_hint
-                        } else {
-                            PerfHint::from_thermal(level())
-                        };
+                        let perf_hint = select_stream_perf_hint(
+                            htp_offloaded,
+                            htp_perf_hint,
+                            speech_rate,
+                            level(),
+                        );
                         // Lazily pre-encode `LocEnc` embeddings once for disk-loaded `.bbvoice`
                         // anchors/characters so all subsequent sentences skip `LocEnc` and hit KV cache.
                         if let Some((prompt_version, ref mut pr)) = active_prompt {
@@ -1351,12 +1348,17 @@ impl VoxCpm15Pipeline {
                             ar_res = Err(TtsError::Cancelled);
                             break;
                         }
+                        let prefill_perf_hint = (htp_offloaded
+                            && level() == ThermalLevel::None
+                            && perf_hint == PerfHint::Balanced)
+                            .then_some(PerfHint::Sustained);
                         let cfg = VoxCpmGenerateConfig {
                             text: sentence.clone(),
                             retry_badcase: false, // Streaming mode yields immediately
                             seed: 42u64.wrapping_add(s_idx as u64),
                             prompt: active_prompt.as_ref().map(|(_, p)| p.clone()),
                             perf_hint,
+                            prefill_perf_hint,
                             style_control: sent_control,
                             ..Default::default()
                         };
@@ -1716,6 +1718,47 @@ impl VoxCpm15Pipeline {
 /// Atomically transition a resident slot to [`ResidencyState::Parked`] only when no worker
 /// holds an extra `Arc` clone. Fails fast without modifying `slot` or `residency` if a worker
 /// is still active or unwinding.
+/// Select dedicated sustained Perf cores for AudioVAE when HTP offload is active.
+/// Leaves `ar_cores` untouched at the front of `profile.cooperative_mask(true)`,
+/// caps at 2 cores in cool/moderate states, and shrinks to 1 core on Severe/Critical.
+/// Select per-sentence HTP performance hint for streaming synthesis.
+/// Keeps normal-rate (`<= 1.15x`) playback at `htp_perf_hint` (`Balanced`) for low power;
+/// steps `Balanced -> Sustained` for fast playback (`> 1.15x`) only while thermally cool
+/// (`ThermalLevel < Moderate`), falling back to `PerfHint::from_thermal(level)` under heat.
+pub(super) fn select_stream_perf_hint(
+    htp_offloaded: bool,
+    htp_perf_hint: PerfHint,
+    speech_rate: f32,
+    level: ThermalLevel,
+) -> PerfHint {
+    if !htp_offloaded || level >= ThermalLevel::Moderate {
+        return PerfHint::from_thermal(level);
+    }
+    if htp_perf_hint == PerfHint::Balanced && speech_rate > 1.15 {
+        PerfHint::Sustained
+    } else {
+        htp_perf_hint
+    }
+}
+
+pub(super) fn select_htp_vocoder_cores(
+    profile: &DeviceProfile,
+    ar_cores: usize,
+    level: ThermalLevel,
+) -> Vec<usize> {
+    let perf_mask = profile.cooperative_mask(true);
+    let target = if level >= ThermalLevel::Severe {
+        1
+    } else {
+        thermal::select_thermal_threads(profile, level).1.clamp(1, 2)
+    };
+    if perf_mask.len() > ar_cores {
+        perf_mask[ar_cores..].iter().copied().take(target).collect()
+    } else {
+        perf_mask.into_iter().take(1).collect()
+    }
+}
+
 pub(super) fn take_resident_if_idle<T>(
     prepared: &std::sync::RwLock<Option<Arc<T>>>,
     residency: &AtomicU8,

@@ -24,6 +24,48 @@ class ModelBenchmarkTest {
         assertNull(computeRealTimeFactor(1000.0, Double.NEGATIVE_INFINITY))
     }
 
+    private fun testObservation(totalMs: Double?, auditMs: Double = 122.0) = Observation(
+        ops = emptyList(),
+        anchorMs = 1.0, prefillMs = 210.0, lmMs = 180.0, ditMs = 540.0, vaeMs = 340.0,
+        patches = 40L, eos = true, limit = false,
+        peak = 2.8, tailPeak = 1.2, latentBad = 0L,
+        anchor = Anchor.BUNDLED, anchorPatches = 32L, anchorDb = -21.2, anchorJumps = 0L,
+        anchorHealthy = true, style = false, speed = 100, scaler = false,
+        boundary = 0L, totalMs = totalMs, auditMs = auditMs,
+        firstPatchMs = 231.5, firstEmitMs = 254.0, setupMs = 3.0, anchorFailed = false,
+    )
+
+    private fun testStream(observation: Observation?, elapsedMs: Double? = 4200.0, audioMs: Double = 5000.0) =
+        StreamFacts(
+            route = Route.SELF_CHECK,
+            first = true,
+            outcome = Outcome.DONE,
+            firstPcmMs = 310L,
+            underruns = null,
+            health = null,
+            observation = observation,
+            audioMs = audioMs,
+            elapsedMs = elapsedMs,
+        )
+
+    @Test
+    fun benchmarkDurationMsPrefersValidObservationTotalMs() {
+        val check = testStream(observation = testObservation(totalMs = 3125.0, auditMs = 1075.0), elapsedMs = 4200.0)
+        assertEquals(3125.0, benchmarkDurationMs(check)!!, 1e-9)
+        assertEquals(0.625, computeRealTimeFactor(benchmarkDurationMs(check), check.audioMs)!!, 1e-9)
+    }
+
+    @Test
+    fun benchmarkDurationMsFallsBackWhenObservationOrTotalMsMissingOrInvalid() {
+        assertNull(benchmarkDurationMs(null))
+        assertEquals(4200.0, benchmarkDurationMs(testStream(observation = null, elapsedMs = 4200.0))!!, 1e-9)
+        for (invalid in listOf(null, 0.0, -1.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            val check = testStream(observation = testObservation(totalMs = invalid), elapsedMs = 4200.0)
+            assertEquals("Expected fallback for totalMs=$invalid", 4200.0, benchmarkDurationMs(check)!!, 1e-9)
+        }
+        assertNull(benchmarkDurationMs(testStream(observation = testObservation(totalMs = null), elapsedMs = null)))
+    }
+
     @Test
     fun benchmarkRecordKeyUsesSourcePrefixWithFallback() {
         assertEquals(

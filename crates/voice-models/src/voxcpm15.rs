@@ -493,6 +493,9 @@ pub struct VoxCpmGenerateConfig {
     pub seed: u64,
     /// Performance hint forwarded to heterogeneous LocDiT accelerators (e.g. QNN HTP).
     pub perf_hint: PerfHint,
+    /// Optional performance hint override used only during prompt/sentence prefill.
+    /// When `None`, prefill inherits `perf_hint`.
+    pub prefill_perf_hint: Option<PerfHint>,
     /// Optional acoustic prompt for zero-shot voice locking across sentences/utterances.
     pub prompt: Option<VoxCpmVoicePrompt>,
     /// On VoxCPM2, use native reference-only isolation `[103, ref_audio, 104, target_text, 101]`
@@ -524,6 +527,7 @@ impl Default for VoxCpmGenerateConfig {
             retry_badcase_ratio_threshold: 8.5,
             seed: 42,
             perf_hint: PerfHint::Sustained,
+            prefill_perf_hint: None,
             prompt: None,
             use_ref_audio_prefix_cache: true,
             style_control: None,
@@ -1119,6 +1123,7 @@ impl<'a> VoxCpm15Engine<'a> {
         let pd = self.dims.patch_size * self.dims.feat_dim;
         let kv_dim = self.dims.num_kv_heads * self.dims.head_dim;
 
+        let prefill_hint = cfg.prefill_perf_hint.unwrap_or(cfg.perf_hint);
         let ref_len = pr.prompt_patches.len().min(VOXCPM2_REF_PREFIX_MAX_PATCHES);
         let ext_lm_max_seq = ext_lm.as_deref().map(|lm| lm.max_seq());
         let (control_tokens, target_tokens, target_text_len) = resolve_ref_controlled_prompt_tokens(
@@ -1195,7 +1200,7 @@ impl<'a> VoxCpm15Engine<'a> {
                 seq_len,
                 &rope_cos_buf,
                 &rope_sin_buf,
-                cfg.perf_hint,
+                prefill_hint,
                 &mut prefill_out,
                 cancel,
             )?;
@@ -1217,7 +1222,7 @@ impl<'a> VoxCpm15Engine<'a> {
                 &res_in,
                 prefix_len,
                 seq_len,
-                cfg.perf_hint,
+                prefill_hint,
                 &mut res_out,
                 cancel,
             )?;
@@ -1265,7 +1270,7 @@ impl<'a> VoxCpm15Engine<'a> {
                     pool,
                     arena,
                     patch,
-                    cfg.perf_hint,
+                    prefill_hint,
                     enc_seq,
                     scratch,
                     feat_dst,
@@ -1315,7 +1320,7 @@ impl<'a> VoxCpm15Engine<'a> {
                 prefill_len,
                 &rope_cos_buf,
                 &rope_sin_buf,
-                cfg.perf_hint,
+                prefill_hint,
                 &mut prefill_out,
                 cancel,
             )?;
@@ -1374,7 +1379,7 @@ impl<'a> VoxCpm15Engine<'a> {
                 &hidden,
                 0,
                 prefill_len,
-                cfg.perf_hint,
+                prefill_hint,
                 &mut prefill_out,
                 cancel,
             )?;
@@ -1431,6 +1436,7 @@ impl<'a> VoxCpm15Engine<'a> {
         scratch: &mut MiniCpmScratch,
         cancel: &CancelToken,
     ) -> Result<Option<PrefilledSentence>, TtsError> {
+        let prefill_hint = cfg.prefill_perf_hint.unwrap_or(cfg.perf_hint);
         if let (true, true, Some(pr)) = (
             self.dims.is_v2,
             cfg.use_ref_audio_prefix_cache,
@@ -1525,7 +1531,7 @@ impl<'a> VoxCpm15Engine<'a> {
                         pool,
                         arena,
                         patch,
-                        cfg.perf_hint,
+                        prefill_hint,
                         enc_seq,
                         scratch,
                         feat_dst,
@@ -1558,7 +1564,7 @@ impl<'a> VoxCpm15Engine<'a> {
                 prefill_len,
                 &rope_cos_buf,
                 &rope_sin_buf,
-                cfg.perf_hint,
+                prefill_hint,
                 &mut prefill_out,
                 cancel,
             )?;
@@ -1623,7 +1629,7 @@ impl<'a> VoxCpm15Engine<'a> {
                 &hidden,
                 0,
                 prefill_len,
-                cfg.perf_hint,
+                prefill_hint,
                 &mut prefill_out,
                 cancel,
             )?;

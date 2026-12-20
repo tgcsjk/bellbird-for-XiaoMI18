@@ -17,9 +17,52 @@ Bellbird is an open-source text-to-speech engine for Android with 100% offline i
 [▶ Listen to Harbor Dawn](https://keanji-x.github.io/bellbird/?lang=en&track=0#listen)
 
 > [!NOTE]
-> **Xiaomi 18 / SM8950 (Hexagon V85) fork.** This fork adds Full-NPU support for Snapdragon 8 Elite Gen 6 on Android 17. Verified on a Xiaomi 18 (`M261DB`): all five V85 subgraphs run on `qnn-htp-v85`; the same Chinese passage dropped from **13.08 s CPU to 7.96 s NPU** with CER 0.0 on both paths.
+> **Xiaomi 18 / SM8950 (Hexagon V85) Fork — Release `v0.4.0-xiaomi18.2`.** This fork adds Full-NPU support and streaming performance optimizations for Snapdragon 8 Elite Gen 6 (`SM8950` / `soc_id=735` / Hexagon V85) on Android 17. On Xiaomi 18 (`M261DB`), all five V85 subgraphs run on `qnn-htp-v85` with **`QnnHtpShared` zero-copy**: **`1.0×` streaming RTF dropped from `0.907 → 0.744` (`0` underruns)** in `Balanced`, **`1.5×` streaming RTF dropped from `1.403` (`113` underruns) → `0.739` (`0` underruns)**, and SenseVoice blind ASR stayed **`CER = 0.0`**.
 >
-> This repository currently contains **source code only**; the tested APK and model assets are not published in Releases. See **[Xiaomi 18 adaptation notes & build instructions](XIAOMI18.md)**.
+> Download the separated **Core APK + signed V85 `.bbpack` model** (or the optional **All-in-One APK**) from **[GitHub Releases `v0.4.0-xiaomi18.2` ↗](https://github.com/tgcsjk/bellbird-for-XiaoMI18/releases/tag/v0.4.0-xiaomi18.2)**. Full engineering details & build guide: **[XIAOMI18.md](XIAOMI18.md)**.
+
+## Xiaomi 18 (SM8950 / Hexagon V85) Release `v0.4.0-xiaomi18.2`
+
+This fork ships **separated APK + model** assets (plus an optional All-in-One APK) for Xiaomi 18:
+
+| Asset | Size | Purpose | SHA-256 |
+|---|---|---|---|
+| `bellbird-v0.4.0-xiaomi18.2-qcom-arm64.apk` | `27.5 MiB` | **Core APK (Recommended)** — QNN ABI v3 plugin + V85 runtime, zero weights; pair with `.bbpack` below | `2a6524d9966bfcca9f3fb9ee4e5443a350bd85d168bfb5144ababdc3494b7596` |
+| `bellbird-model-v0.4.0-xiaomi18.2-sd8eliteg6-v85.bbpack` | `1342.7 MiB` | **Optimized V85 Full-NPU Model Pack** — slim `.qtts` + 5 V85 graphs (`kv_max_seq=256`), Ed25519-signed | `e178e686512d0d5b12665f0fa5503a34c76366bc797fcbb8990946cdfb7e7523` |
+| `Bellbird-v0.4.0-xiaomi18.2-VoxCPM2-FullNPU-v85-arm64.apk` | `1370.2 MiB` | **All-in-One APK (Optional)** — single APK with model & graphs embedded | `d0894c43316001d0f4fbd2246a606086678e3d9f196fc96569ff3d2abc142630` |
+| `SHA256SUMS.txt` | `352 B` | Combined checksum manifest | — |
+
+### Performance on Xiaomi 18 (`M261DB`, Android 17, `SM8950` / `v85`)
+
+| Scenario (warm KV cache, default `--accel-perf balanced`) | `v0.4.0-xiaomi18.1` (`v85-final`) | `v0.4.0-xiaomi18.2` (`v85-opt`) | Delta |
+|---|---|---|---|
+| **1.0× streaming RTF / TTFA / underruns** | `0.9071` / `528 ms` / `1` | **`0.7436`** / **`374 ms`** / **`0`** | Stays in low-power `Balanced` |
+| **1.5× streaming RTF / TTFA / underruns** | `1.4027` / `520 ms` / `113` | **`0.7391`** / **`317 ms`** / **`0`** | Adaptive `Sustained` when cool |
+| **LM per patch (`Balanced` / `Sustained`)** | `70.3 / 50.5 ms` | **`47.8 / 32.5 ms`** | **-32% / -36%** |
+| **AudioVAE per patch (`stream-sim` / live App)** | `72.3 / 53.1 ms` | **`45.9–48.7 / 33.2 ms`** | **-33% / -38%** |
+| **Peak RSS (`stream-sim` / `synth`)** | `753 / 887 MB` | **`707 / 793 MB`** | **-46 to -94 MB** |
+| **V85 graph bundle size** | `1467.86 MiB` | **`1274.90 MiB`** | **-192.96 MiB (-13.15%)** |
+| **E2E `synth` (`Sustained`, 11.84 s audio)** | `8.06 s` (RTF `0.6804`) | **`6.13 s`** (RTF **`0.5176`**) | **1.31× faster** (vs `13.08 s` CPU) |
+| **SenseVoice blind ASR CER** | `0.0` | **`0.0`** (`pinyin_ser=0.0`, 0 clips) | No accuracy regression |
+
+### Quick Install (Xiaomi 18)
+
+- **Recommended (Core APK + Model Pack — no need to re-download the model on future app updates):**
+  1. Install `bellbird-v0.4.0-xiaomi18.2-qcom-arm64.apk`.
+  2. Download `bellbird-model-v0.4.0-xiaomi18.2-sd8eliteg6-v85.bbpack` to your phone, open Bellbird → choose **Local Folder / Import `.bbpack`**, and select the file.
+  3. Wait for model verification & loading until the home screen shows **NPU**, then set Bellbird as your preferred system TTS engine.
+- **Single-file option:** Install `Bellbird-v0.4.0-xiaomi18.2-VoxCPM2-FullNPU-v85-arm64.apk` directly.
+- **HyperOS background tip:** Enable **Autostart** and set **Battery saver → No restrictions** for Bellbird in App Info, otherwise HyperOS `PowerKeeper` may freeze background synthesis a few seconds after switching to a reader app.
+
+### AI Collaboration Credits
+
+This Xiaomi 18 adaptation, root-cause diagnosis, QNN zero-copy implementation, graph optimization, and documentation were developed with assistance from:
+
+- **Google Antigravity (Orchestrator)**
+  - Planning model: **Gemini 4 Neon (XHigh)** (`gemini-4-neon-xhigh`)
+  - Execution & subagent model: **Gemini Helium (High)** (`gemini-helium-high`)
+- **GPT-6.3 Astra**
+- **DeepSeek-V4.1 Flash**
 
 ## Download and install
 

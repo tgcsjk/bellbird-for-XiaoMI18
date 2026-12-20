@@ -1419,3 +1419,88 @@ fn park_guard_fails_fast_when_extra_worker_arc_clone_is_live() {
     assert!(slot.read().unwrap().is_none());
     assert_eq!(residency.load(Ordering::Acquire), ResidencyState::Parked as u8);
 }
+
+
+#[test]
+fn select_htp_vocoder_cores_prefers_two_free_perf_cores_and_shrinks_when_severe() {
+    use super::select_htp_vocoder_cores;
+    use voice_hal::{ClusterKind, CpuCluster, IsaFeatures, IsaTier, NpuCapability};
+
+    let make_profile = |perf_cores: Vec<usize>, prime_cores: Vec<usize>| {
+        let mut clusters = vec![CpuCluster {
+            kind: ClusterKind::Prime,
+            max_freq_khz: 5_011_200,
+            l2_cache_kb: 0,
+            core_ids: prime_cores,
+        }];
+        if !perf_cores.is_empty() {
+            clusters.push(CpuCluster {
+                kind: ClusterKind::Perf,
+                max_freq_khz: 4_032_000,
+                l2_cache_kb: 0,
+                core_ids: perf_cores,
+            });
+        }
+        DeviceProfile {
+            arch: "aarch64",
+            isa_tier: IsaTier::ArmI8mm,
+            isa_features: IsaFeatures::default(),
+            logical_cores: clusters.iter().map(|c| c.core_ids.len()).sum(),
+            clusters,
+            recommended_batch_size: 4,
+            npu: NpuCapability::default(),
+        }
+    };
+
+    // Xiaomi 18-like: 6 Perf cores [3,4,5,0,1,2] + 2 Prime cores [6,7].
+    let x18 = make_profile(vec![3, 4, 5, 0, 1, 2], vec![6, 7]);
+    assert_eq!(select_htp_vocoder_cores(&x18, 1, ThermalLevel::None), vec![4, 5]);
+    assert_eq!(select_htp_vocoder_cores(&x18, 1, ThermalLevel::Light), vec![4, 5]);
+    assert_eq!(select_htp_vocoder_cores(&x18, 1, ThermalLevel::Moderate), vec![4, 5]);
+    assert_eq!(select_htp_vocoder_cores(&x18, 1, ThermalLevel::Severe), vec![4]);
+    assert_eq!(select_htp_vocoder_cores(&x18, 1, ThermalLevel::Critical), vec![4]);
+
+    // Only 1 free Perf core after AR pool -> returns just that 1 core.
+    assert_eq!(select_htp_vocoder_cores(&x18, 5, ThermalLevel::None), vec![2]);
+    // AR pool consumed all Perf cores -> falls back to first Perf core.
+    assert_eq!(select_htp_vocoder_cores(&x18, 6, ThermalLevel::None), vec![3]);
+}
+
+#[test]
+fn prefill_perf_hint_defaults_none_and_overrides_when_set() {
+    let default_cfg = VoxCpmGenerateConfig::default();
+    assert_eq!(default_cfg.prefill_perf_hint, None);
+    assert_eq!(default_cfg.prefill_perf_hint.unwrap_or(default_cfg.perf_hint), default_cfg.perf_hint);
+
+    let custom_cfg = VoxCpmGenerateConfig {
+        perf_hint: PerfHint::Balanced,
+        prefill_perf_hint: Some(PerfHint::Sustained),
+        ..Default::default()
+    };
+    assert_eq!(custom_cfg.prefill_perf_hint.unwrap_or(custom_cfg.perf_hint), PerfHint::Sustained);
+}
+
+
+#[test]
+fn select_stream_perf_hint_keeps_balanced_at_1x_and_steps_up_for_fast_rate_when_cool() {
+    use super::select_stream_perf_hint;
+
+    // Normal rate stays Balanced when cool.
+    assert_eq!(select_stream_perf_hint(true, PerfHint::Balanced, 1.0, ThermalLevel::None), PerfHint::Balanced);
+    assert_eq!(select_stream_perf_hint(true, PerfHint::Balanced, 1.15, ThermalLevel::Light), PerfHint::Balanced);
+
+    // Fast rate steps Balanced -> Sustained only while cool (< Moderate).
+    assert_eq!(select_stream_perf_hint(true, PerfHint::Balanced, 1.2, ThermalLevel::None), PerfHint::Sustained);
+    assert_eq!(select_stream_perf_hint(true, PerfHint::Balanced, 1.5, ThermalLevel::Light), PerfHint::Sustained);
+
+    // Under heat (>= Moderate), always yields to thermal policy.
+    for lvl in [ThermalLevel::Moderate, ThermalLevel::Severe, ThermalLevel::Critical] {
+        assert_eq!(select_stream_perf_hint(true, PerfHint::Balanced, 1.5, lvl), PerfHint::from_thermal(lvl));
+    }
+
+    // Non-HTP path always uses thermal policy.
+    assert_eq!(select_stream_perf_hint(false, PerfHint::Balanced, 1.5, ThermalLevel::None), PerfHint::from_thermal(ThermalLevel::None));
+
+    // Explicit Eco stays Eco even at 1.5x.
+    assert_eq!(select_stream_perf_hint(true, PerfHint::Eco, 1.5, ThermalLevel::None), PerfHint::Eco);
+}

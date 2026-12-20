@@ -200,6 +200,134 @@ Ort::Env& get_ort_env() {
     return env;
 }
 
+struct QnnRuntimeEnv {
+    bool disable_shmem = false;
+    std::string rpc_latency = "100";  // empty means omit rpc_control_latency
+    std::string rpc_latency_log = "100";
+};
+
+// Read per-open A/B tuning knobs once on session open.
+QnnRuntimeEnv read_qnn_runtime_env() {
+    QnnRuntimeEnv cfg;
+    const char* dis = std::getenv("VOICE_QNN_DISABLE_SHMEM");
+    if (dis != nullptr && std::strcmp(dis, "1") == 0) {
+        cfg.disable_shmem = true;
+    }
+    const char* rpc = std::getenv("VOICE_QNN_RPC_LATENCY");
+    if (rpc != nullptr && rpc[0] != '\0') {
+        if (std::strcmp(rpc, "0") == 0 || std::strcmp(rpc, "off") == 0) {
+            cfg.rpc_latency.clear();
+            cfg.rpc_latency_log = rpc;
+        } else {
+            cfg.rpc_latency = rpc;
+            cfg.rpc_latency_log = rpc;
+        }
+    }
+    return cfg;
+}
+
+// Move-only RAII float32 buffer backed by either an ORT allocator (e.g. QnnHtpShared
+// zero-copy FastRPC memory) or a standard CPU std::vector<float> fallback.
+// When backed by shared memory, `alloc_` is non-owning and MUST outlive this FloatBuf.
+class FloatBuf {
+public:
+    FloatBuf() noexcept = default;
+    ~FloatBuf() noexcept { reset(); }
+
+    FloatBuf(const FloatBuf&) = delete;
+    FloatBuf& operator=(const FloatBuf&) = delete;
+
+    FloatBuf(FloatBuf&& other) noexcept
+        : fallback_(std::move(other.fallback_)),
+          alloc_(other.alloc_),
+          shared_ptr_(other.shared_ptr_),
+          len_(other.len_) {
+        other.alloc_ = nullptr;
+        other.shared_ptr_ = nullptr;
+        other.len_ = 0;
+    }
+
+    FloatBuf& operator=(FloatBuf&& other) noexcept {
+        if (this != &other) {
+            reset();
+            fallback_ = std::move(other.fallback_);
+            alloc_ = other.alloc_;
+            shared_ptr_ = other.shared_ptr_;
+            len_ = other.len_;
+            other.alloc_ = nullptr;
+            other.shared_ptr_ = nullptr;
+            other.len_ = 0;
+        }
+        return *this;
+    }
+
+    bool try_assign_shared(OrtAllocator* alloc, size_t count, float fill_value) noexcept {
+        reset();
+        if (alloc == nullptr) return false;
+        if (count == 0) return true;
+        if (count > std::numeric_limits<size_t>::max() / sizeof(float)) return false;
+        void* raw = nullptr;
+        OrtStatus* st = Ort::GetApi().AllocatorAlloc(alloc, count * sizeof(float), &raw);
+        if (st != nullptr) {
+            Ort::GetApi().ReleaseStatus(st);
+            return false;
+        }
+        if (raw == nullptr) return false;
+        alloc_ = alloc;
+        shared_ptr_ = static_cast<float*>(raw);
+        len_ = count;
+        if (fill_value == 0.0f) {
+            std::memset(shared_ptr_, 0, count * sizeof(float));
+        } else {
+            std::fill_n(shared_ptr_, count, fill_value);
+        }
+        return true;
+    }
+
+    void assign_cpu(size_t count, float fill_value) {
+        reset();
+        fallback_.assign(count, fill_value);
+        len_ = count;
+    }
+
+    void clear() noexcept { reset(); }
+
+    void reset() noexcept {
+        if (shared_ptr_ != nullptr) {
+            if (alloc_ != nullptr) {
+                OrtStatus* st = Ort::GetApi().AllocatorFree(alloc_, shared_ptr_);
+                if (st != nullptr) {
+                    Ort::GetApi().ReleaseStatus(st);
+                }
+            }
+            shared_ptr_ = nullptr;
+        }
+        alloc_ = nullptr;
+        std::vector<float>().swap(fallback_);
+        len_ = 0;
+    }
+
+    float* data() noexcept { return shared_ptr_ != nullptr ? shared_ptr_ : fallback_.data(); }
+    const float* data() const noexcept { return shared_ptr_ != nullptr ? shared_ptr_ : fallback_.data(); }
+    size_t size() const noexcept { return shared_ptr_ != nullptr ? len_ : fallback_.size(); }
+    bool empty() const noexcept { return size() == 0; }
+    bool is_shared() const noexcept { return shared_ptr_ != nullptr; }
+
+    float& operator[](size_t i) noexcept { return data()[i]; }
+    const float& operator[](size_t i) const noexcept { return data()[i]; }
+
+    float* begin() noexcept { return data(); }
+    float* end() noexcept { return data() + size(); }
+    const float* begin() const noexcept { return data(); }
+    const float* end() const noexcept { return data() + size(); }
+
+private:
+    std::vector<float> fallback_;
+    OrtAllocator* alloc_ = nullptr;
+    float* shared_ptr_ = nullptr;
+    size_t len_ = 0;
+};
+
 bool all_finite(const float* data, size_t n) {
     for (size_t i = 0; i < n; ++i) {
         if (!std::isfinite(data[i])) return false;
@@ -249,15 +377,15 @@ void reflect_session_io(
 }
 
 struct LmIoBindingTarget {
-    std::vector<float>*              x_in_buf = nullptr;
-    std::vector<float>*              x_out_buf = nullptr;
-    std::vector<float>*              mask_buf = nullptr;
-    std::vector<float>*              cos_buf = nullptr;
-    std::vector<float>*              sin_buf = nullptr;
-    std::vector<std::vector<float>>* k_in_bufs = nullptr;
-    std::vector<std::vector<float>>* v_in_bufs = nullptr;
-    std::vector<std::vector<float>>* k_out_bufs = nullptr;
-    std::vector<std::vector<float>>* v_out_bufs = nullptr;
+    FloatBuf*                        x_in_buf = nullptr;
+    FloatBuf*                        x_out_buf = nullptr;
+    FloatBuf*                        mask_buf = nullptr;
+    FloatBuf*                        cos_buf = nullptr;
+    FloatBuf*                        sin_buf = nullptr;
+    std::vector<FloatBuf>*           k_in_bufs = nullptr;
+    std::vector<FloatBuf>*           v_in_bufs = nullptr;
+    std::vector<FloatBuf>*           k_out_bufs = nullptr;
+    std::vector<FloatBuf>*           v_out_bufs = nullptr;
     std::vector<std::string>*        in_name_strs = nullptr;
     std::vector<const char*>*        in_names = nullptr;
     std::vector<Ort::Value>*         in_tensors = nullptr;
@@ -271,7 +399,7 @@ struct LmIoBindingTarget {
 bool bind_kv_session_io(
     const std::vector<voice_qnn::TensorDesc>& in_descs,
     const std::vector<voice_qnn::TensorDesc>& out_descs,
-    const Ort::MemoryInfo&                    mem_info,
+    const OrtMemoryInfo*                      mem_info,
     const std::string&                        sg,
     const char*                               label,
     const voice_qnn::KvSpec&                  spec,
@@ -425,15 +553,15 @@ struct BatchDecode {
     std::unique_ptr<Ort::Session> session;
     uint32_t last_perf_hint = 0u;
     std::array<size_t, 4> positions{};
-    std::vector<float> lm_x_in_buf;
-    std::vector<float> lm_x_out_buf;
-    std::vector<float> lm_mask_buf;
-    std::vector<float> lm_cos_buf;
-    std::vector<float> lm_sin_buf;
-    std::vector<std::vector<float>> lm_k_in_bufs;
-    std::vector<std::vector<float>> lm_v_in_bufs;
-    std::vector<std::vector<float>> lm_k_out_bufs;
-    std::vector<std::vector<float>> lm_v_out_bufs;
+    FloatBuf lm_x_in_buf;
+    FloatBuf lm_x_out_buf;
+    FloatBuf lm_mask_buf;
+    FloatBuf lm_cos_buf;
+    FloatBuf lm_sin_buf;
+    std::vector<FloatBuf> lm_k_in_bufs;
+    std::vector<FloatBuf> lm_v_in_bufs;
+    std::vector<FloatBuf> lm_k_out_bufs;
+    std::vector<FloatBuf> lm_v_out_bufs;
     std::vector<std::string> lm_in_name_strs;
     std::vector<std::string> lm_out_name_strs;
     std::vector<const char*> lm_in_names;
@@ -452,8 +580,12 @@ struct QnnPluginHandle {
     uint16_t hexagon_arch = 0;
     std::mutex run_mu;
 
+    // Declaration order matches reverse teardown order as a backstop to `~QnnPluginHandle()`:
+    // sessions -> shared_alloc/shared_mem_info -> buffers -> Ort::Value tensors.
     std::unique_ptr<Ort::Session> session;
     Ort::MemoryInfo mem_info{nullptr};
+    Ort::MemoryInfo shared_mem_info{nullptr};
+    Ort::Allocator shared_alloc{nullptr};
     uint32_t initial_perf_hint = 0u;
     uint32_t session_last_perf_hint = 0u;
     uint32_t pf16_last_perf_hint = 0u;
@@ -468,8 +600,8 @@ struct QnnPluginHandle {
     // Generic stateless execution plan + pre-allocated scratch buffers
     // (zero heap allocation in voice_accel_run_v3!)
     voice_qnn::StatelessPlan stateless_plan;
-    std::vector<std::vector<float>> stateless_in_bufs;
-    std::vector<std::vector<float>> stateless_out_bufs;
+    std::vector<FloatBuf> stateless_in_bufs;
+    std::vector<FloatBuf> stateless_out_bufs;
     std::vector<const char*> stateless_in_names;
     std::vector<const char*> stateless_out_names;
     std::vector<Ort::Value> stateless_in_tensors;
@@ -485,15 +617,15 @@ struct QnnPluginHandle {
     size_t kv_prefill_chunk = 0u;
     uint32_t lm_kv_valid_len = 0u;
     uint32_t lm_kv_dirty_len = 0u;
-    std::vector<float> lm_x_in_buf;
-    std::vector<float> lm_x_out_buf;
-    std::vector<float> lm_mask_buf;
-    std::vector<float> lm_cos_buf;
-    std::vector<float> lm_sin_buf;
-    std::vector<std::vector<float>> lm_k_in_bufs;
-    std::vector<std::vector<float>> lm_v_in_bufs;
-    std::vector<std::vector<float>> lm_k_out_bufs;
-    std::vector<std::vector<float>> lm_v_out_bufs;
+    FloatBuf lm_x_in_buf;
+    FloatBuf lm_x_out_buf;
+    FloatBuf lm_mask_buf;
+    FloatBuf lm_cos_buf;
+    FloatBuf lm_sin_buf;
+    std::vector<FloatBuf> lm_k_in_bufs;
+    std::vector<FloatBuf> lm_v_in_bufs;
+    std::vector<FloatBuf> lm_k_out_bufs;
+    std::vector<FloatBuf> lm_v_out_bufs;
     std::vector<std::string> lm_in_name_strs;
     std::vector<std::string> lm_out_name_strs;
     std::vector<const char*> lm_in_names;
@@ -505,19 +637,74 @@ struct QnnPluginHandle {
     // (share KV buffers & HTP weights with `session`).
     std::unique_ptr<BatchDecode> b4;
     std::unique_ptr<Ort::Session> lm_pf16_session;
-    std::vector<float> lm_pf16_x_in_buf;
-    std::vector<float> lm_pf16_x_out_buf;
-    std::vector<float> lm_pf16_mask_buf;
-    std::vector<float> lm_pf16_cos_buf;
-    std::vector<float> lm_pf16_sin_buf;
-    std::vector<std::vector<float>> lm_pf16_k_out_bufs;
-    std::vector<std::vector<float>> lm_pf16_v_out_bufs;
+    FloatBuf lm_pf16_x_in_buf;
+    FloatBuf lm_pf16_x_out_buf;
+    FloatBuf lm_pf16_mask_buf;
+    FloatBuf lm_pf16_cos_buf;
+    FloatBuf lm_pf16_sin_buf;
+    std::vector<FloatBuf> lm_pf16_k_out_bufs;
+    std::vector<FloatBuf> lm_pf16_v_out_bufs;
     std::vector<std::string> lm_pf16_in_name_strs;
     std::vector<std::string> lm_pf16_out_name_strs;
     std::vector<const char*> lm_pf16_in_names;
     std::vector<const char*> lm_pf16_out_names;
     std::vector<Ort::Value> lm_pf16_in_tensors;
     std::vector<Ort::Value> lm_pf16_out_tensors;
+
+    ~QnnPluginHandle() noexcept {
+        // Strict teardown order:
+        // 1. Ort::Value vectors
+        lm_pf16_in_tensors.clear();
+        lm_pf16_out_tensors.clear();
+        if (b4) {
+            b4->lm_in_tensors.clear();
+            b4->lm_out_tensors.clear();
+        }
+        lm_in_tensors.clear();
+        lm_out_tensors.clear();
+        stateless_in_tensors.clear();
+        stateless_out_tensors.clear();
+
+        // 2. FloatBuf buffers (before shared_alloc is released)
+        lm_pf16_k_out_bufs.clear();
+        lm_pf16_v_out_bufs.clear();
+        lm_pf16_x_in_buf.clear();
+        lm_pf16_x_out_buf.clear();
+        lm_pf16_mask_buf.clear();
+        lm_pf16_cos_buf.clear();
+        lm_pf16_sin_buf.clear();
+        if (b4) {
+            b4->lm_k_in_bufs.clear();
+            b4->lm_v_in_bufs.clear();
+            b4->lm_k_out_bufs.clear();
+            b4->lm_v_out_bufs.clear();
+            b4->lm_x_in_buf.clear();
+            b4->lm_x_out_buf.clear();
+            b4->lm_mask_buf.clear();
+            b4->lm_cos_buf.clear();
+            b4->lm_sin_buf.clear();
+        }
+        lm_k_in_bufs.clear();
+        lm_v_in_bufs.clear();
+        lm_k_out_bufs.clear();
+        lm_v_out_bufs.clear();
+        lm_x_in_buf.clear();
+        lm_x_out_buf.clear();
+        lm_mask_buf.clear();
+        lm_cos_buf.clear();
+        lm_sin_buf.clear();
+        stateless_in_bufs.clear();
+        stateless_out_bufs.clear();
+
+        // 3. Shared allocator & MemoryInfo (while primary session is still alive)
+        shared_alloc = Ort::Allocator{nullptr};
+        shared_mem_info = Ort::MemoryInfo{nullptr};
+
+        // 4. Sessions in LIFO creation order
+        b4.reset();
+        lm_pf16_session.reset();
+        session.reset();
+    }
 };
 
 void clear_lm_pf16_state(QnnPluginHandle* h) {
@@ -1381,7 +1568,12 @@ VOICE_PLUGIN_EXPORT int32_t voice_accel_open_v3(
         h->model_path = load_path;
         h->hexagon_arch = probed_arch;
 
-        auto make_qnn_opts = [&](bool share_ctx, bool stop_share) {
+        const QnnRuntimeEnv qnn_env = read_qnn_runtime_env();
+        bool try_shmem = !qnn_env.disable_shmem;
+        bool shmem_fallback = false;
+        bool shmem_active = false;
+
+        auto make_qnn_opts = [&](bool share_ctx, bool stop_share, bool use_shmem) {
             Ort::SessionOptions opts;
             opts.SetIntraOpNumThreads(1);
             opts.SetInterOpNumThreads(1);
@@ -1400,6 +1592,12 @@ VOICE_PLUGIN_EXPORT int32_t voice_accel_open_v3(
             qnn_opts["htp_graph_finalization_optimization_mode"] = "3";
             qnn_opts["enable_htp_fp16_precision"] = "1";
             qnn_opts["qnn_context_priority"] = "high";
+            if (use_shmem) {
+                qnn_opts["enable_htp_shared_memory_allocator"] = "1";
+            }
+            if (!qnn_env.rpc_latency.empty()) {
+                qnn_opts["rpc_control_latency"] = qnn_env.rpc_latency;
+            }
             opts.AppendExecutionProvider("QNN", qnn_opts);
             return opts;
         };
@@ -1408,33 +1606,149 @@ VOICE_PLUGIN_EXPORT int32_t voice_accel_open_v3(
             // Serialize paired weight-shared session creation on the shared Ort::Env.
             static std::mutex g_ort_share_mu;
             std::lock_guard<std::mutex> share_lock(g_ort_share_mu);
-            auto opts_m1 = make_qnn_opts(/*share_ctx=*/true, /*stop_share=*/false);
-            h->session = std::make_unique<Ort::Session>(get_ort_env(), load_path.c_str(), opts_m1);
-            try {
-                auto opts_pf16 = make_qnn_opts(true, b4_path.empty());
+            auto reset_sessions = [&]() {
+                h->b4.reset();
+                h->lm_pf16_session.reset();
+                h->session.reset();
+            };
+            auto open_shared_locked = [&](bool use_shmem) {
+                auto opts_m1 = make_qnn_opts(/*share_ctx=*/true, /*stop_share=*/false, use_shmem);
+                h->session = std::make_unique<Ort::Session>(get_ort_env(), load_path.c_str(), opts_m1);
+                auto opts_pf16 = make_qnn_opts(true, b4_path.empty(), use_shmem);
                 h->lm_pf16_session = std::make_unique<Ort::Session>(
                     get_ort_env(), pf16_path.c_str(), opts_pf16);
                 if (!b4_path.empty()) {
-                    auto opts_b4 = make_qnn_opts(true, true);
+                    auto opts_b4 = make_qnn_opts(true, true, use_shmem);
                     h->b4 = std::make_unique<BatchDecode>();
                     h->b4->session = std::make_unique<Ort::Session>(
                         get_ort_env(), b4_path.c_str(), opts_b4);
                 }
-            } catch (...) {
-                // Close the shared EP slot while still holding g_ort_share_mu.
-                // A failure of the standalone B1 retry must propagate to the caller.
-                VOICE_QNN_LOGW("%s: optional LM session failed, reopening B1", sg.c_str());
-                h->b4.reset();
-                h->lm_pf16_session.reset();
+            };
+            if (try_shmem) {
+                try {
+                    open_shared_locked(/*use_shmem=*/true);
+                } catch (const std::exception& e) {
+                    VOICE_QNN_LOGW("%s: session open failed with enable_htp_shared_memory_allocator=1 (%s); retrying without shmem",
+                                   sg.c_str(), e.what());
+                    reset_sessions();
+                    try_shmem = false;
+                    shmem_fallback = true;
+                } catch (...) {
+                    VOICE_QNN_LOGW("%s: session open failed with enable_htp_shared_memory_allocator=1; retrying without shmem",
+                                   sg.c_str());
+                    reset_sessions();
+                    try_shmem = false;
+                    shmem_fallback = true;
+                }
+            }
+            if (!h->session) {
+                try {
+                    open_shared_locked(/*use_shmem=*/false);
+                } catch (...) {
+                    // Close the shared EP slot while still holding g_ort_share_mu.
+                    // A failure of the standalone B1 retry must propagate to the caller.
+                    VOICE_QNN_LOGW("%s: optional LM session failed, reopening B1", sg.c_str());
+                    reset_sessions();
+                    auto standalone = make_qnn_opts(true, true, /*use_shmem=*/false);
+                    h->session = std::make_unique<Ort::Session>(get_ort_env(), load_path.c_str(), standalone);
+                }
+            }
+        } else if (try_shmem) {
+            try {
+                auto opts = make_qnn_opts(/*share_ctx=*/false, /*stop_share=*/false, /*use_shmem=*/true);
+                h->session = std::make_unique<Ort::Session>(get_ort_env(), load_path.c_str(), opts);
+            } catch (const std::exception& e) {
+                VOICE_QNN_LOGW("%s: session open failed with enable_htp_shared_memory_allocator=1 (%s); retrying without shmem",
+                               sg.c_str(), e.what());
                 h->session.reset();
-                auto standalone = make_qnn_opts(true, true);
-                h->session = std::make_unique<Ort::Session>(get_ort_env(), load_path.c_str(), standalone);
+                try_shmem = false;
+                shmem_fallback = true;
+                auto opts = make_qnn_opts(/*share_ctx=*/false, /*stop_share=*/false, /*use_shmem=*/false);
+                h->session = std::make_unique<Ort::Session>(get_ort_env(), load_path.c_str(), opts);
+            } catch (...) {
+                VOICE_QNN_LOGW("%s: session open failed with enable_htp_shared_memory_allocator=1; retrying without shmem",
+                               sg.c_str());
+                h->session.reset();
+                try_shmem = false;
+                shmem_fallback = true;
+                auto opts = make_qnn_opts(/*share_ctx=*/false, /*stop_share=*/false, /*use_shmem=*/false);
+                h->session = std::make_unique<Ort::Session>(get_ort_env(), load_path.c_str(), opts);
             }
         } else {
-            auto opts = make_qnn_opts(/*share_ctx=*/false, /*stop_share=*/false);
+            auto opts = make_qnn_opts(/*share_ctx=*/false, /*stop_share=*/false, /*use_shmem=*/false);
             h->session = std::make_unique<Ort::Session>(get_ort_env(), load_path.c_str(), opts);
         }
+
         h->mem_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+        const OrtMemoryInfo* shared_mem_info_ptr = nullptr;
+        if (try_shmem) {
+            try {
+                Ort::MemoryInfo mi("QnnHtpShared", OrtAllocatorType::OrtDeviceAllocator, 0, OrtMemTypeDefault);
+                Ort::Allocator alloc(*h->session, mi);
+                h->shared_mem_info = std::move(mi);
+                h->shared_alloc = std::move(alloc);
+            } catch (const std::exception& e) {
+                VOICE_QNN_LOGW("%s: direct QnnHtpShared allocator lookup failed (%s); probing input MemoryInfo",
+                               sg.c_str(), e.what());
+                h->shared_alloc = Ort::Allocator{nullptr};
+                h->shared_mem_info = Ort::MemoryInfo{nullptr};
+            } catch (...) {
+                VOICE_QNN_LOGW("%s: direct QnnHtpShared allocator lookup failed; probing input MemoryInfo",
+                               sg.c_str());
+                h->shared_alloc = Ort::Allocator{nullptr};
+                h->shared_mem_info = Ort::MemoryInfo{nullptr};
+            }
+
+            if (h->shared_alloc == nullptr) {
+                try {
+                    const auto in_mem_infos = h->session->GetMemoryInfoForInputs();
+                    for (const auto& info : in_mem_infos) {
+                        if (info == nullptr) continue;
+                        if (info.GetAllocatorName() == "QnnHtpShared") {
+                            Ort::Allocator alloc(*h->session, info);
+                            Ort::MemoryInfo mi(
+                                "QnnHtpShared",
+                                info.GetAllocatorType(),
+                                info.GetDeviceId(),
+                                info.GetMemoryType());
+                            h->shared_mem_info = std::move(mi);
+                            h->shared_alloc = std::move(alloc);
+                            break;
+                        }
+                    }
+                } catch (const std::exception& e) {
+                    VOICE_QNN_LOGW("%s: QnnHtpShared input MemoryInfo probe failed (%s); falling back to CPU buffers",
+                                   sg.c_str(), e.what());
+                    h->shared_alloc = Ort::Allocator{nullptr};
+                    h->shared_mem_info = Ort::MemoryInfo{nullptr};
+                } catch (...) {
+                    VOICE_QNN_LOGW("%s: QnnHtpShared input MemoryInfo probe failed; falling back to CPU buffers",
+                                   sg.c_str());
+                    h->shared_alloc = Ort::Allocator{nullptr};
+                    h->shared_mem_info = Ort::MemoryInfo{nullptr};
+                }
+            }
+
+            if (h->shared_alloc != nullptr) {
+                try {
+                    shared_mem_info_ptr = h->shared_alloc.GetInfo();
+                } catch (const std::exception& e) {
+                    VOICE_QNN_LOGW("%s: QnnHtpShared Allocator::GetInfo failed (%s); using constructed MemoryInfo",
+                                   sg.c_str(), e.what());
+                    shared_mem_info_ptr = h->shared_mem_info;
+                } catch (...) {
+                    VOICE_QNN_LOGW("%s: QnnHtpShared Allocator::GetInfo failed; using constructed MemoryInfo",
+                                   sg.c_str());
+                    shared_mem_info_ptr = h->shared_mem_info;
+                }
+            }
+            if (h->shared_alloc == nullptr || shared_mem_info_ptr == nullptr) {
+                h->shared_alloc = Ort::Allocator{nullptr};
+                h->shared_mem_info = Ort::MemoryInfo{nullptr};
+                shared_mem_info_ptr = nullptr;
+                shmem_fallback = true;
+            }
+        }
         h->initial_perf_hint = config->initial_perf_hint;
         h->session_last_perf_hint = config->initial_perf_hint;
         h->pf16_last_perf_hint = config->initial_perf_hint;
@@ -1493,26 +1807,70 @@ VOICE_PLUGIN_EXPORT int32_t voice_accel_open_v3(
             const size_t HD = h->kv.head_dim;
             const size_t detected_max_seq = h->kv.max_seq;
 
-            h->lm_x_in_buf.assign(H, 0.0f);
-            h->lm_x_out_buf.assign(H, 0.0f);
-            h->lm_mask_buf.assign(detected_max_seq + 1u, kLmMaskNeg);
-            h->lm_mask_buf[detected_max_seq] = 0.0f;
-            if (has_rope) {
-                h->lm_cos_buf.assign(HD, 0.0f);
-                h->lm_sin_buf.assign(HD, 0.0f);
-            }
             const size_t kv_in_elems = KV * detected_max_seq * HD;
             const size_t kv_out_elems = KV * 1u * HD;
-            h->lm_k_in_bufs.resize(L);
-            h->lm_v_in_bufs.resize(L);
-            h->lm_k_out_bufs.resize(L);
-            h->lm_v_out_bufs.resize(L);
-            for (uint32_t li = 0; li < L; ++li) {
-                h->lm_k_in_bufs[li].assign(kv_in_elems, 0.0f);
-                h->lm_v_in_bufs[li].assign(kv_in_elems, 0.0f);
-                h->lm_k_out_bufs[li].assign(kv_out_elems, 0.0f);
-                h->lm_v_out_bufs[li].assign(kv_out_elems, 0.0f);
+            auto clear_lm_bufs = [&]() {
+                h->lm_k_in_bufs.clear();
+                h->lm_v_in_bufs.clear();
+                h->lm_k_out_bufs.clear();
+                h->lm_v_out_bufs.clear();
+                h->lm_x_in_buf.clear();
+                h->lm_x_out_buf.clear();
+                h->lm_mask_buf.clear();
+                h->lm_cos_buf.clear();
+                h->lm_sin_buf.clear();
+            };
+            auto alloc_lm_bufs = [&](OrtAllocator* alloc_ptr) -> bool {
+                const bool use_shared = (alloc_ptr != nullptr);
+                auto alloc_one = [&](FloatBuf& buf, size_t count, float fill) -> bool {
+                    if (use_shared) return buf.try_assign_shared(alloc_ptr, count, fill);
+                    buf.assign_cpu(count, fill);
+                    return true;
+                };
+                clear_lm_bufs();
+                if (!alloc_one(h->lm_x_in_buf, H, 0.0f) ||
+                    !alloc_one(h->lm_x_out_buf, H, 0.0f) ||
+                    !alloc_one(h->lm_mask_buf, detected_max_seq + 1u, kLmMaskNeg)) {
+                    return false;
+                }
+                h->lm_mask_buf[detected_max_seq] = 0.0f;
+                if (has_rope) {
+                    if (!alloc_one(h->lm_cos_buf, HD, 0.0f) ||
+                        !alloc_one(h->lm_sin_buf, HD, 0.0f)) {
+                        return false;
+                    }
+                }
+                h->lm_k_in_bufs.resize(L);
+                h->lm_v_in_bufs.resize(L);
+                h->lm_k_out_bufs.resize(L);
+                h->lm_v_out_bufs.resize(L);
+                for (uint32_t li = 0; li < L; ++li) {
+                    if (!alloc_one(h->lm_k_in_bufs[li], kv_in_elems, 0.0f) ||
+                        !alloc_one(h->lm_v_in_bufs[li], kv_in_elems, 0.0f) ||
+                        !alloc_one(h->lm_k_out_bufs[li], kv_out_elems, 0.0f) ||
+                        !alloc_one(h->lm_v_out_bufs[li], kv_out_elems, 0.0f)) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            bool use_shared_for_lm = false;
+            if (h->shared_alloc != nullptr) {
+                if (alloc_lm_bufs(h->shared_alloc)) {
+                    use_shared_for_lm = true;
+                    shmem_active = true;
+                } else {
+                    VOICE_QNN_LOGW("%s: QnnHtpShared LM buffer allocation failed; falling back to CPU buffers",
+                                   sg.c_str());
+                    shmem_fallback = true;
+                    alloc_lm_bufs(nullptr);
+                }
+            } else {
+                alloc_lm_bufs(nullptr);
             }
+            const OrtMemoryInfo* lm_mem_info =
+                use_shared_for_lm ? shared_mem_info_ptr : static_cast<const OrtMemoryInfo*>(h->mem_info);
 
             LmIoBindingTarget m1_target{};
             m1_target.x_in_buf = &h->lm_x_in_buf;
@@ -1533,7 +1891,7 @@ VOICE_PLUGIN_EXPORT int32_t voice_accel_open_v3(
 
             std::string bind_err;
             if (!bind_kv_session_io(
-                    in_descs, out_descs, h->mem_info, sg, "LM", h->kv, m1_target, &bind_err)) {
+                    in_descs, out_descs, lm_mem_info, sg, "LM", h->kv, m1_target, &bind_err)) {
                 set_global_error(bind_err);
                 return VOICE_ACCEL_ERR_INVALID;
             }
@@ -1554,17 +1912,65 @@ VOICE_PLUGIN_EXPORT int32_t voice_accel_open_v3(
                         h->b4.reset();
                     } else {
                         auto& b = *h->b4;
-                        b.lm_x_in_buf.resize(4u * H);
-                        b.lm_x_out_buf.resize(4u * H);
-                        b.lm_mask_buf.resize(4u * (detected_max_seq + 1u));
-                        if (has_rope) {
-                            b.lm_cos_buf.resize(4u * HD);
-                            b.lm_sin_buf.resize(4u * HD);
+                        auto clear_b4_bufs = [&]() {
+                            b.lm_k_in_bufs.clear();
+                            b.lm_v_in_bufs.clear();
+                            b.lm_k_out_bufs.clear();
+                            b.lm_v_out_bufs.clear();
+                            b.lm_x_in_buf.clear();
+                            b.lm_x_out_buf.clear();
+                            b.lm_mask_buf.clear();
+                            b.lm_cos_buf.clear();
+                            b.lm_sin_buf.clear();
+                        };
+                        auto alloc_b4_bufs = [&](OrtAllocator* alloc_ptr) -> bool {
+                            const bool use_shared = (alloc_ptr != nullptr);
+                            auto alloc_one = [&](FloatBuf& buf, size_t count) -> bool {
+                                if (use_shared) return buf.try_assign_shared(alloc_ptr, count, 0.0f);
+                                buf.assign_cpu(count, 0.0f);
+                                return true;
+                            };
+                            clear_b4_bufs();
+                            if (!alloc_one(b.lm_x_in_buf, 4u * H) ||
+                                !alloc_one(b.lm_x_out_buf, 4u * H) ||
+                                !alloc_one(b.lm_mask_buf, 4u * (detected_max_seq + 1u))) {
+                                return false;
+                            }
+                            if (has_rope) {
+                                if (!alloc_one(b.lm_cos_buf, 4u * HD) ||
+                                    !alloc_one(b.lm_sin_buf, 4u * HD)) {
+                                    return false;
+                                }
+                            }
+                            b.lm_k_in_bufs.resize(L);
+                            b.lm_v_in_bufs.resize(L);
+                            b.lm_k_out_bufs.resize(L);
+                            b.lm_v_out_bufs.resize(L);
+                            for (uint32_t li = 0; li < L; ++li) {
+                                if (!alloc_one(b.lm_k_in_bufs[li], 4u * kv_in_elems) ||
+                                    !alloc_one(b.lm_v_in_bufs[li], 4u * kv_in_elems) ||
+                                    !alloc_one(b.lm_k_out_bufs[li], 4u * kv_out_elems) ||
+                                    !alloc_one(b.lm_v_out_bufs[li], 4u * kv_out_elems)) {
+                                    return false;
+                                }
+                            }
+                            return true;
+                        };
+                        bool use_shared_for_b4 = false;
+                        if (h->shared_alloc != nullptr) {
+                            if (alloc_b4_bufs(h->shared_alloc)) {
+                                use_shared_for_b4 = true;
+                            } else {
+                                VOICE_QNN_LOGW("%s: QnnHtpShared B4 buffer allocation failed; falling back to CPU buffers for B4",
+                                               sg.c_str());
+                                alloc_b4_bufs(nullptr);
+                            }
+                        } else {
+                            alloc_b4_bufs(nullptr);
                         }
-                        b.lm_k_in_bufs.resize(L, std::vector<float>(4u * kv_in_elems));
-                        b.lm_v_in_bufs.resize(L, std::vector<float>(4u * kv_in_elems));
-                        b.lm_k_out_bufs.resize(L, std::vector<float>(4u * kv_out_elems));
-                        b.lm_v_out_bufs.resize(L, std::vector<float>(4u * kv_out_elems));
+                        const OrtMemoryInfo* b4_mem_info =
+                            use_shared_for_b4 ? shared_mem_info_ptr : static_cast<const OrtMemoryInfo*>(h->mem_info);
+
                         LmIoBindingTarget target{};
                         target.x_in_buf = &b.lm_x_in_buf;
                         target.x_out_buf = &b.lm_x_out_buf;
@@ -1583,7 +1989,7 @@ VOICE_PLUGIN_EXPORT int32_t voice_accel_open_v3(
                         target.out_tensors = &b.lm_out_tensors;
 
                         if (!bind_kv_session_io(
-                                b4_in_descs, b4_out_descs, h->mem_info, sg, "B4", b4_spec,
+                                b4_in_descs, b4_out_descs, b4_mem_info, sg, "B4", b4_spec,
                                 target, &b4_err)) {
                             VOICE_QNN_LOGW("%s: disabling B4 (%s)", sg.c_str(), b4_err.c_str());
                             h->b4.reset();
@@ -1615,45 +2021,66 @@ VOICE_PLUGIN_EXPORT int32_t voice_accel_open_v3(
                     } else {
                         const size_t S = pf_spec.seq_len;
                         h->kv_prefill_chunk = S;
-                        h->lm_pf16_x_in_buf.assign(S * H, 0.0f);
-                        h->lm_pf16_x_out_buf.assign(S * H, 0.0f);
-                        h->lm_pf16_mask_buf.assign(S * (detected_max_seq + S), kLmMaskNeg);
-                        if (has_rope) {
-                            h->lm_pf16_cos_buf.assign(S * HD, 1.0f);
-                            h->lm_pf16_sin_buf.assign(S * HD, 0.0f);
-                        }
                         const size_t pf_kv_out_elems = KV * S * HD;
-                        h->lm_pf16_k_out_bufs.resize(L);
-                        h->lm_pf16_v_out_bufs.resize(L);
-                        for (uint32_t li = 0; li < L; ++li) {
-                            h->lm_pf16_k_out_bufs[li].assign(pf_kv_out_elems, 0.0f);
-                            h->lm_pf16_v_out_bufs[li].assign(pf_kv_out_elems, 0.0f);
+                        // pf16 shares h->lm_{k,v}_in_bufs with primary LM, so it MUST use the same
+                        // memory space (use_shared_for_lm / lm_mem_info).
+                        OrtAllocator* pf_alloc = use_shared_for_lm ? static_cast<OrtAllocator*>(h->shared_alloc) : nullptr;
+                        auto alloc_pf_one = [&](FloatBuf& buf, size_t count, float fill) -> bool {
+                            if (pf_alloc != nullptr) return buf.try_assign_shared(pf_alloc, count, fill);
+                            buf.assign_cpu(count, fill);
+                            return true;
+                        };
+                        bool pf_alloc_ok =
+                            alloc_pf_one(h->lm_pf16_x_in_buf, S * H, 0.0f) &&
+                            alloc_pf_one(h->lm_pf16_x_out_buf, S * H, 0.0f) &&
+                            alloc_pf_one(h->lm_pf16_mask_buf, S * (detected_max_seq + S), kLmMaskNeg);
+                        if (pf_alloc_ok && has_rope) {
+                            pf_alloc_ok =
+                                alloc_pf_one(h->lm_pf16_cos_buf, S * HD, 1.0f) &&
+                                alloc_pf_one(h->lm_pf16_sin_buf, S * HD, 0.0f);
                         }
-
-                        LmIoBindingTarget pf_target{};
-                        pf_target.x_in_buf = &h->lm_pf16_x_in_buf;
-                        pf_target.x_out_buf = &h->lm_pf16_x_out_buf;
-                        pf_target.mask_buf = &h->lm_pf16_mask_buf;
-                        pf_target.cos_buf = &h->lm_pf16_cos_buf;
-                        pf_target.sin_buf = &h->lm_pf16_sin_buf;
-                        pf_target.k_in_bufs = &h->lm_k_in_bufs;
-                        pf_target.v_in_bufs = &h->lm_v_in_bufs;
-                        pf_target.k_out_bufs = &h->lm_pf16_k_out_bufs;
-                        pf_target.v_out_bufs = &h->lm_pf16_v_out_bufs;
-                        pf_target.in_name_strs = &h->lm_pf16_in_name_strs;
-                        pf_target.in_names = &h->lm_pf16_in_names;
-                        pf_target.in_tensors = &h->lm_pf16_in_tensors;
-                        pf_target.out_name_strs = &h->lm_pf16_out_name_strs;
-                        pf_target.out_names = &h->lm_pf16_out_names;
-                        pf_target.out_tensors = &h->lm_pf16_out_tensors;
-
-                        if (!bind_kv_session_io(
-                                pf_in_descs, pf_out_descs, h->mem_info, sg, "pf LM", pf_spec,
-                                pf_target, &pf_err)) {
+                        if (pf_alloc_ok) {
+                            h->lm_pf16_k_out_bufs.resize(L);
+                            h->lm_pf16_v_out_bufs.resize(L);
+                            for (uint32_t li = 0; li < L; ++li) {
+                                if (!alloc_pf_one(h->lm_pf16_k_out_bufs[li], pf_kv_out_elems, 0.0f) ||
+                                    !alloc_pf_one(h->lm_pf16_v_out_bufs[li], pf_kv_out_elems, 0.0f)) {
+                                    pf_alloc_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!pf_alloc_ok) {
                             VOICE_QNN_LOGW(
-                                "voice_accel_open_v3(%s): prefill I/O binding failed (%s); continuing with m=1-only",
-                                sg.c_str(), pf_err.c_str());
+                                "voice_accel_open_v3(%s): QnnHtpShared prefill buffer allocation failed; continuing with m=1-only",
+                                sg.c_str());
                             clear_lm_pf16_state(h.get());
+                        } else {
+                            LmIoBindingTarget pf_target{};
+                            pf_target.x_in_buf = &h->lm_pf16_x_in_buf;
+                            pf_target.x_out_buf = &h->lm_pf16_x_out_buf;
+                            pf_target.mask_buf = &h->lm_pf16_mask_buf;
+                            pf_target.cos_buf = &h->lm_pf16_cos_buf;
+                            pf_target.sin_buf = &h->lm_pf16_sin_buf;
+                            pf_target.k_in_bufs = &h->lm_k_in_bufs;
+                            pf_target.v_in_bufs = &h->lm_v_in_bufs;
+                            pf_target.k_out_bufs = &h->lm_pf16_k_out_bufs;
+                            pf_target.v_out_bufs = &h->lm_pf16_v_out_bufs;
+                            pf_target.in_name_strs = &h->lm_pf16_in_name_strs;
+                            pf_target.in_names = &h->lm_pf16_in_names;
+                            pf_target.in_tensors = &h->lm_pf16_in_tensors;
+                            pf_target.out_name_strs = &h->lm_pf16_out_name_strs;
+                            pf_target.out_names = &h->lm_pf16_out_names;
+                            pf_target.out_tensors = &h->lm_pf16_out_tensors;
+
+                            if (!bind_kv_session_io(
+                                    pf_in_descs, pf_out_descs, lm_mem_info, sg, "pf LM", pf_spec,
+                                    pf_target, &pf_err)) {
+                                VOICE_QNN_LOGW(
+                                    "voice_accel_open_v3(%s): prefill I/O binding failed (%s); continuing with m=1-only",
+                                    sg.c_str(), pf_err.c_str());
+                                clear_lm_pf16_state(h.get());
+                            }
                         }
                     }
                 } catch (const std::exception& e) {
@@ -1683,35 +2110,72 @@ VOICE_PLUGIN_EXPORT int32_t voice_accel_open_v3(
             h->static_batch = h->stateless_plan.static_batch;
 
             const size_t n_in = h->stateless_plan.inputs.size();
-            h->stateless_in_bufs.resize(n_in);
+            const size_t n_out = h->stateless_plan.outputs.size();
+            auto alloc_stateless_bufs = [&](OrtAllocator* alloc_ptr) -> bool {
+                const bool use_shared = (alloc_ptr != nullptr);
+                auto alloc_one = [&](FloatBuf& buf, size_t count) -> bool {
+                    if (use_shared) return buf.try_assign_shared(alloc_ptr, count, 0.0f);
+                    buf.assign_cpu(count, 0.0f);
+                    return true;
+                };
+                h->stateless_in_bufs.clear();
+                h->stateless_out_bufs.clear();
+                h->stateless_in_bufs.resize(n_in);
+                h->stateless_out_bufs.resize(n_out);
+                for (size_t i = 0; i < n_in; ++i) {
+                    if (!alloc_one(h->stateless_in_bufs[i], h->stateless_plan.inputs[i].numel)) {
+                        return false;
+                    }
+                }
+                for (size_t i = 0; i < n_out; ++i) {
+                    if (!alloc_one(h->stateless_out_bufs[i], h->stateless_plan.outputs[i].numel)) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            bool use_shared_for_stateless = false;
+            if (h->shared_alloc != nullptr) {
+                if (alloc_stateless_bufs(h->shared_alloc)) {
+                    use_shared_for_stateless = true;
+                    shmem_active = true;
+                } else {
+                    VOICE_QNN_LOGW("%s: QnnHtpShared stateless buffer allocation failed; falling back to CPU buffers",
+                                   sg.c_str());
+                    shmem_fallback = true;
+                    alloc_stateless_bufs(nullptr);
+                }
+            } else {
+                alloc_stateless_bufs(nullptr);
+            }
+            const OrtMemoryInfo* stateless_mem_info =
+                use_shared_for_stateless ? shared_mem_info_ptr : static_cast<const OrtMemoryInfo*>(h->mem_info);
+
             h->stateless_in_names.resize(n_in);
             h->stateless_in_tensors.reserve(n_in);
             h->scratch_in_map.resize(n_in);
             h->scratch_in_copy.resize(n_in);
             for (size_t i = 0; i < n_in; ++i) {
                 const auto& slot = h->stateless_plan.inputs[i];
-                h->stateless_in_bufs[i].assign(slot.numel, 0.0f);
                 h->stateless_in_names[i] = slot.name.c_str();
                 h->stateless_in_tensors.push_back(Ort::Value::CreateTensor<float>(
-                    h->mem_info,
+                    stateless_mem_info,
                     h->stateless_in_bufs[i].data(),
                     h->stateless_in_bufs[i].size(),
                     slot.shape.data(),
                     slot.shape.size()));
             }
 
-            const size_t n_out = h->stateless_plan.outputs.size();
-            h->stateless_out_bufs.resize(n_out);
             h->stateless_out_names.resize(n_out);
             h->stateless_out_tensors.reserve(n_out);
             h->scratch_out_map.resize(n_out);
             h->scratch_out_copy.resize(n_out);
             for (size_t i = 0; i < n_out; ++i) {
                 const auto& slot = h->stateless_plan.outputs[i];
-                h->stateless_out_bufs[i].assign(slot.numel, 0.0f);
                 h->stateless_out_names[i] = slot.name.c_str();
                 h->stateless_out_tensors.push_back(Ort::Value::CreateTensor<float>(
-                    h->mem_info,
+                    stateless_mem_info,
                     h->stateless_out_bufs[i].data(),
                     h->stateless_out_bufs[i].size(),
                     slot.shape.data(),
@@ -1719,11 +2183,15 @@ VOICE_PLUGIN_EXPORT int32_t voice_accel_open_v3(
             }
         }
 
-        VOICE_QNN_LOGI("opened %s on qnn-htp-v%u (batch=%u, pf=%s, graph=%s)",
+        const char* shmem_status = qnn_env.disable_shmem ? "off" : (shmem_active ? "on" : "fallback");
+        (void)shmem_fallback;
+        VOICE_QNN_LOGI("opened %s on qnn-htp-v%u (batch=%u, pf=%s, shmem=%s, rpc_lat=%s, graph=%s)",
                        sg.c_str(),
                        static_cast<unsigned>(probed_arch),
                        static_cast<unsigned>(h->static_batch),
                        (h->lm_pf16_session != nullptr) ? "on" : "off",
+                       shmem_status,
+                       qnn_env.rpc_latency_log.c_str(),
                        load_path.c_str());
         *out_handle = h.release();
         set_global_error_cstr("");

@@ -333,7 +333,7 @@ internal class DiagnosticsChannelHandler(
                 val status = runCatching { EngineBridge.getEngineStatus(appContext) }
                     .getOrDefault(emptyMap())
                 val guide = runCatching { DeviceModelGuide.hardware() }.getOrNull()
-                val rtf = computeRealTimeFactor(check?.elapsedMs, check?.audioMs ?: 0.0)
+                val rtf = computeRealTimeFactor(benchmarkDurationMs(check), check?.audioMs ?: 0.0)
                 val ready = status["ready"] == true
                 val modelName = (status["modelName"] as? String).orEmpty().trim()
                 val modelSourceKey = (status["modelSourceKey"] as? String).orEmpty().trim()

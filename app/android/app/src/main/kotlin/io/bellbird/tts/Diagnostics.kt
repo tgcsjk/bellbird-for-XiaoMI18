@@ -79,6 +79,9 @@ internal fun computeRealTimeFactor(elapsedMs: Double?, audioMs: Double): Double?
     return if (rtf.isFinite() && rtf > 0.0) rtf else null
 }
 
+internal fun benchmarkDurationMs(check: StreamFacts?): Double? =
+    check?.observation?.totalMs?.takeIf { it.isFinite() && it > 0.0 } ?: check?.elapsedMs
+
 internal class RecentStreams {
     private val entries = ArrayDeque<StreamFacts>()
     private val first = AtomicBoolean(true)

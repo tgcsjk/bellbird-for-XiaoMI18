@@ -170,12 +170,11 @@ impl VoxCpm15Pipeline {
                     ClusterThreadPool::for_role(&profile, ClusterRole::PerfSteady, Some(ar_threads));
                 let _ = ar_pool.pin_caller_slot();
 
-                let perf_mask = profile.cooperative_mask(true);
-                let voc_cores = if perf_mask.len() > ar_pool.core_ids().len() {
-                    vec![perf_mask[ar_pool.core_ids().len()]]
-                } else {
-                    perf_mask.into_iter().take(1).collect()
-                };
+                let voc_cores = super::select_htp_vocoder_cores(
+                    &profile,
+                    ar_pool.core_ids().len(),
+                    level(),
+                );
                 let voc_pool = ClusterThreadPool::with_cores(ClusterRole::PerfSteady, voc_cores);
 
                 let lock_perf_hint = if level() < ThermalLevel::Moderate {

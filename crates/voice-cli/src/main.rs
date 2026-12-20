@@ -1050,6 +1050,47 @@ fn run_stream_sim(args: &[String]) {
             max_stall_ms,
             read_vm_rss_mb(),
         );
+        if std::env::var("VOICE_PRINT_OBS").as_deref() == Ok("1") {
+            if let Some(obs) = stream.observation() {
+                obs.update(|f| {
+                    let p = f.patches.max(1) as f64;
+                    println!(
+                        "    [obs] anchor_ms={:.1} prefill_ms={:.1} lm_ms={:.1} ({:.2}/p) dit_ms={:.1} ({:.2}/p) vae_ms={:.1} ({:.2}/p) total_ms={:.1} audit_ms={:.1} patches={} first_patch_ms={:.1} first_emit_ms={:.1} setup_ms={:.1}",
+                        f.anchor_ms,
+                        f.prefill,
+                        f.lm,
+                        f.lm / p,
+                        f.dit,
+                        f.dit / p,
+                        f.vae,
+                        f.vae / p,
+                        f.total.unwrap_or(-1.0),
+                        f.audit_ms,
+                        f.patches,
+                        f.first_patch_ms.unwrap_or(-1.0),
+                        f.first_emit_ms.unwrap_or(-1.0),
+                        f.setup_ms.unwrap_or(-1.0),
+                    );
+                    for &op in voice_runtime::observation::Op::ALL {
+                        let m = f.metrics[op as usize];
+                        let avg = if m.calls > 0 {
+                            (m.ns as f64 / 1_000_000.0) / m.calls as f64
+                        } else {
+                            0.0
+                        };
+                        println!(
+                            "    [op] {} calls={} total_ms={:.1} avg_ms={:.2} bad={} failed={}",
+                            op.name(),
+                            m.calls,
+                            m.ns as f64 / 1_000_000.0,
+                            avg,
+                            m.bad,
+                            m.failed,
+                        );
+                    }
+                });
+            }
+        }
         if out_wav.is_some() && r + 1 < rounds {
             all_pcm_f32.resize(all_pcm_f32.len() + (output_hz as usize * 350) / 1000, 0.0);
         }
