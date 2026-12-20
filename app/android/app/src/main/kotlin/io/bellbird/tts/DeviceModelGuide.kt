@@ -17,7 +17,7 @@ const val UNSUPPORTED_REASON_V69_NO_W4A16 = "v69_no_w4a16"
 const val UNSUPPORTED_REASON_MEDIATEK_NPU_CLOSED = "mediatek_npu_closed"
 const val UNSUPPORTED_REASON_NON_QUALCOMM_NPU = "non_qualcomm_npu"
 
-private val W4A16_HEXAGON_ARCHES = setOf("v73", "v75", "v79", "v81")
+private val W4A16_HEXAGON_ARCHES = setOf("v73", "v75", "v79", "v81", "v85")
 private val LEGACY_PRE_V73_QCOM_CODES = setOf("SM8350", "SM8250", "SM8150")
 
 /**
@@ -86,6 +86,18 @@ internal data class SocGuideSpec(
  * with the Rust HAL & Bellbird-Detect without touching the frozen C-ABI contract.
  */
 internal val SOC_GUIDE_SPECS: List<SocGuideSpec> = listOf(
+    SocGuideSpec(
+        canonicalCode = "SM8950",
+        vendor = "qualcomm",
+        modelPrefixes = listOf("SM8950"),
+        socIds = mapOf(735 to "SM8950"),
+        chipNameZh = "第六代骁龙 8 至尊版",
+        chipNameEn = "Snapdragon 8 Elite Gen 6",
+        targetTag = "qnn:v85",
+        hexagonArch = "v85",
+        supportTier = "verified",
+        chipQueryParam = "v85",
+    ),
     SocGuideSpec(
         canonicalCode = "SM8850",
         vendor = "qualcomm",

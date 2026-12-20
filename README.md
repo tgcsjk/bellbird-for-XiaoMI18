@@ -16,6 +16,11 @@ Bellbird is an open-source text-to-speech engine for Android with 100% offline i
 
 [▶ Listen to Harbor Dawn](https://keanji-x.github.io/bellbird/?lang=en&track=0#listen)
 
+> [!NOTE]
+> **Xiaomi 18 / SM8950 (Hexagon V85) fork.** This fork adds Full-NPU support for Snapdragon 8 Elite Gen 6 on Android 17. Verified on a Xiaomi 18 (`M261DB`): all five V85 subgraphs run on `qnn-htp-v85`; the same Chinese passage dropped from **13.08 s CPU to 7.96 s NPU** with CER 0.0 on both paths.
+>
+> This repository currently contains **source code only**; the tested APK and model assets are not published in Releases. See **[Xiaomi 18 adaptation notes & build instructions](XIAOMI18.md)**.
+
 ## Download and install
 
 <!-- support:start -->

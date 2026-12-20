@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 #define VOICE_SOC_REGISTRY_SCHEMA_VERSION 1u
-#define VOICE_QNN_KNOWN_ARCH_COUNT 5u
+#define VOICE_QNN_KNOWN_ARCH_COUNT 6u
 
 static inline bool voice_qnn_is_known_hexagon_arch(uint16_t arch) {
     switch (arch) {
@@ -22,6 +22,7 @@ static inline bool voice_qnn_is_known_hexagon_arch(uint16_t arch) {
         case 75u:
         case 79u:
         case 81u:
+        case 85u:
             return true;
         default:
             return false;
@@ -34,6 +35,7 @@ static inline bool voice_qnn_arch_supports_native_w4a16(uint16_t arch) {
         case 75u:
         case 79u:
         case 81u:
+        case 85u:
             return true;
         default:
             return false;

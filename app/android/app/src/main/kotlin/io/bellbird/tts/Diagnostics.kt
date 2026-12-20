@@ -10,7 +10,7 @@ internal enum class PackState { UNKNOWN, NONE, UNVERIFIED, VERIFIED }
 internal enum class Stage { UNKNOWN, EMPTY, FAILED, INVALID_MANIFEST, STAGED, VERIFIED }
 internal enum class Exit { UNKNOWN, LOW_MEMORY, CRASH, CRASH_NATIVE, ANR, USER, OTHER }
 internal enum class Target {
-    V69, V73, V75, V79, V81, UNKNOWN;
+    V69, V73, V75, V79, V81, V85, UNKNOWN;
 
     companion object {
         fun fromTag(tag: String) = entries.firstOrNull {

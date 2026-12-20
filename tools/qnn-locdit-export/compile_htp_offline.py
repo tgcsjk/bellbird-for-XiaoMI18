@@ -1140,8 +1140,10 @@ def execute_jobs(
                 "enable_htp_fp16_precision": "1",
                 "enable_htp_weight_sharing": "1",
             }
-            if job.kind == "full_npu_b4" and not job.is_lm:
-                del qnn_opts["htp_arch"]  # acoustic v3 uses soc_model alone
+            # QNN EP 2.9 rejects the numeric V85 enum. QAIRT selects V85 from
+            # the registered SoC, just as it does for standalone acoustic graphs.
+            if target.name == "v85" or (job.kind == "full_npu_b4" and not job.is_lm):
+                del qnn_opts["htp_arch"]
             with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
                 inputs = job.inputs
                 if job.kind == "full_npu_b4" and job.is_lm:
@@ -1254,7 +1256,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--arch",
         required=True,
         choices=sorted(HEXAGON_TARGETS.keys()),
-        help="Target Hexagon architecture bucket (e.g. v75, v79, v81).",
+        help="Target Hexagon architecture bucket (e.g. v75, v79, v81, v85).",
     )
     p.add_argument("--profile", help="Optional registered SoC profile, e.g. voxcpm2-npu-sm8750")
     p.add_argument(

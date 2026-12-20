@@ -13,9 +13,11 @@ import compile_htp_offline as cho
 
 
 def test_hexagon_target_table_matches_w4a16_boundary() -> None:
-    assert set(cho.HEXAGON_TARGETS.keys()) == {"v69", "v73", "v75", "v79", "v81"}
+    assert set(cho.HEXAGON_TARGETS.keys()) == {"v69", "v73", "v75", "v79", "v81", "v85"}
+    assert cho.HEXAGON_TARGETS["v85"].soc_model == "113"
+    assert cho.HEXAGON_TARGETS["v85"].htp_arch == "85"
     assert cho.HEXAGON_TARGETS["v69"].native_w4a16 is False
-    for arch in ("v73", "v75", "v79", "v81"):
+    for arch in ("v73", "v75", "v79", "v81", "v85"):
         assert cho.HEXAGON_TARGETS[arch].native_w4a16 is True
 
 
@@ -644,7 +646,8 @@ def test_derive_lm_b4(tmp_path):
         cho.derive_lm_b4(dst, src)
 
 
-def test_full_npu_b4_shared_groups(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("arch", "soc_model"), [("v79", "69"), ("v85", "113")])
+def test_full_npu_b4_shared_groups(tmp_path, monkeypatch, arch, soc_model):
     from types import SimpleNamespace
 
     out = tmp_path / "graphs"
@@ -666,8 +669,8 @@ def test_full_npu_b4_shared_groups(tmp_path, monkeypatch):
 
         def add_provider_for_devices(self, devices, opts):
             assert opts["enable_htp_weight_sharing"] == "1"
-            assert opts["soc_model"] == "69"
-            assert ("htp_arch" in opts) == expected[0][0].is_lm
+            assert opts["soc_model"] == soc_model
+            assert ("htp_arch" in opts) == (arch != "v85" and expected[0][0].is_lm)
 
     monkeypatch.setattr(cho, "check_export_receipt", lambda *_: {"test": True})
 
@@ -705,7 +708,7 @@ def test_full_npu_b4_shared_groups(tmp_path, monkeypatch):
     monkeypatch.setattr(cho, "_detect_qnn_versions", lambda: ("2.9.0", "2.53.0"))
     monkeypatch.setattr(cho, "derive_lm_b4", lambda src, dst: dst.touch())
     monkeypatch.setattr(cho, "cap_ir_version", lambda *_: False)
-    assert cho.main(["--arch", "v79", "--full-npu-b4", "--in-dir", str(tmp_path),
+    assert cho.main(["--arch", arch, "--full-npu-b4", "--in-dir", str(tmp_path),
                      "--out-dir", str(out), "--model-fp", "a" * 32]) == 0
     assert not expected
     assert stamped == [
@@ -716,8 +719,8 @@ def test_full_npu_b4_shared_groups(tmp_path, monkeypatch):
     bundle = json.loads((out / "accel_bundle_manifest.json").read_text())
     names = list(cho.DEFAULT_LM_SHARDS + cho.DEFAULT_STANDALONE_GRAPHS)
     names += [name.removesuffix(".b1") + ".b4" for name in names]
-    migration = cho.plan_migration_jobs(out, cho.HEXAGON_TARGETS["v79"], names)
-    assert bundle == cho.build_accel_bundle_manifest(out, cho.HEXAGON_TARGETS["v79"], migration, "a" * 32)
+    migration = cho.plan_migration_jobs(out, cho.HEXAGON_TARGETS[arch], names)
+    assert bundle == cho.build_accel_bundle_manifest(out, cho.HEXAGON_TARGETS[arch], migration, "a" * 32)
 
 
 def test_compiler_reexports_shared_registry():

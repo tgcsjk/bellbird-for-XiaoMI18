@@ -1358,7 +1358,7 @@ mod tests {
         assert!(!v69.native_w4a16);
         assert_eq!(v69.preferred_weight_bits, 8);
 
-        for arch in [73u16, 75, 79, 81] {
+        for arch in [73u16, 75, 79, 81, 85] {
             let cap = NpuCapability::qualcomm(arch, true)
                 .hexagon_capabilities()
                 .unwrap();

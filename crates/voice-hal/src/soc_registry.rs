@@ -593,6 +593,53 @@ mod tests {
     }
 
     #[test]
+    fn xiaomi_18_matches_v85_without_aliasing_other_snapdragon_targets() {
+        let signals = SocSignals {
+            soc_manufacturer: Some("QTI"),
+            soc_model: Some("SM8950"),
+            soc_machine: Some("PEBBLE"),
+            soc_id: Some("735"),
+            board_platform: Some("art"),
+            ..Default::default()
+        };
+        let resolution = resolve_soc_identity(&signals);
+        let SocIdentityResolution::Matched(soc) = resolution else {
+            panic!("expected Xiaomi 18, got {resolution:?}");
+        };
+        assert_eq!(soc.id, "sm8950");
+        assert_eq!(soc.hexagon_arch, 85);
+        assert_eq!(soc.target_tag, "qnn:v85");
+        assert_eq!(soc.qnn_soc_model, 113);
+        assert_eq!(soc.status, SocSupportStatus::Verified);
+        assert_eq!(parse_authorized_qualcomm_model("SM8950"), Some(85));
+        assert_eq!(
+            authorize_accel(&resolution),
+            AccelAuthPolicy::Authoritative {
+                soc_id: "sm8950",
+                backend_id: "qnn",
+                target_tag: "qnn:v85",
+                hexagon_arch: 85,
+                native_w4a16: true,
+            }
+        );
+        assert!(matches!(
+            resolve_soc_identity(&SocSignals {
+                soc_id: Some("660"),
+                ..signals
+            }),
+            SocIdentityResolution::Conflict { .. }
+        ));
+        assert!(matches!(
+            resolve_soc_identity(&SocSignals {
+                soc_id: Some("735"),
+                ..Default::default()
+            }),
+            SocIdentityResolution::NumericCandidateOnly(_)
+        ));
+        assert_eq!(parse_authorized_qualcomm_model("SM8975"), None);
+    }
+
+    #[test]
     fn detect_only_soc_identifies_cleanly_but_denies_runtime_auth() {
         let res = resolve_soc_identity(&SocSignals {
             soc_manufacturer: Some("Qualcomm"),

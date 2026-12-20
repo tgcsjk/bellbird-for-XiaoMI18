@@ -3,7 +3,7 @@
 #   - libvoice_engine.so + libvoice_jni.so (frozen C-ABI, 16 KB aligned)
 #   - ABI v3 libvoice_plugin_qnn.so
 #   - Required common QNN/ORT runtime libs (libonnxruntime.so, libQnnHtp.so, libQnnSystem.so)
-#   - Available multi-arch Hexagon Stub/Skel pairs (v69/v73/v75/v79/v81) found in runtime_libs_dir
+#   - Available multi-arch Hexagon Stub/Skel pairs (v69/v73/v75/v79/v81/v85) found in runtime_libs_dir
 # Zero .qtts weights and zero .ctx.onnx graphs; pairs with Ed25519-signed `.bbpack` model archives.
 # Parallel vendor tracks (`-cpu`, `-mtk`) remain cleanly separated so closed-source vendor SDKs never mix.
 #
@@ -15,7 +15,7 @@ extends = "_base"
 [profile]
 id = "voxcpm2-core-qcom"
 name = "Bellbird Qualcomm Core (All Hexagon NPU · arm64-v8a)"
-description = "Qualcomm multi-arch Core APK (~35-65 MB) bundling ABI v3 QNN plugin + multi-arch Hexagon Stub/Skel libs (v69/v73/v75/v79/v81); pairs with signed .bbpack model archives."
+description = "Qualcomm multi-arch Core APK bundling ABI v3 QNN plugin + multi-arch Hexagon Stub/Skel libs (v69/v73/v75/v79/v81/v85); pairs with signed .bbpack model archives."
 default_mode = "core"
 release_naming = true
 release_vendor_slug = "qcom"
@@ -50,6 +50,8 @@ optional_arch_runtime_libs = [
     "libQnnHtpV79Skel.so",
     "libQnnHtpV81Stub.so",
     "libQnnHtpV81Skel.so",
+    "libQnnHtpV85Stub.so",
+    "libQnnHtpV85Skel.so",
 ]
 plugin_mode = "auto"
 ort_aar_version = "1.29.0"

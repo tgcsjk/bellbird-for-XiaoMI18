@@ -16,6 +16,11 @@ Bellbird 是一款开源的 Android 朗读引擎，语音推理 100% 离线运�
 
 [▶ 试听《秋风旧信》](https://keanji-x.github.io/bellbird/?track=0#listen)
 
+> [!NOTE]
+> **小米 18 / SM8950（Hexagon V85）适配分支。** 本分支为骁龙 8 Elite Gen 6（Android 17）补齐 Full-NPU 支持，已在小米 18（`M261DB`）实测：5 个 V85 子图全部运行在 `qnn-htp-v85`，同一段中文从 **CPU 13.08 s 降到 NPU 7.96 s**，CPU/NPU 离线识别 CER 均为 0.0。
+>
+> 本仓库当前**只包含源码**，已构建的 APK 与模型资产未在 Releases 发布。详见 **[小米 18 适配与构建说明](XIAOMI18.md)**。
+
 ## 下载与安装
 
 <!-- support:start -->

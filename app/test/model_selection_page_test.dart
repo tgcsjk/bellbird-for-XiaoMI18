@@ -1224,6 +1224,7 @@ void main() {
         expect(find.byKey(const Key('model_source_cn')), findsNothing);
         expect(find.text('暂不支持此芯片'), findsOneWidget);
         expect(find.textContaining(c.expectedSnippet), findsOneWidget);
+        expect(find.textContaining('8 Elite Gen 6 (v85)'), findsOneWidget);
         expect(find.textContaining('8 Elite Gen 5 (v81)'), findsOneWidget);
 
         // Browser open failure falls back to copying link + snackbar.
@@ -1255,7 +1256,7 @@ void main() {
   );
 
   testWidgets(
-    'Onboarding shows needs_adaptation guidance for detect_only SM8635 and unknown SM8950 with zero PII copy',
+    'Onboarding shows needs_adaptation guidance for detect_only SM8635 and unknown SM9999 with zero PII copy',
     (tester) async {
       String? copiedClipboard;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -1293,10 +1294,10 @@ void main() {
         ),
         (
           guide: const DeviceModelGuideInfo(
-            socModel: 'SM8950',
+            socModel: 'SM9999',
             hardware: 'qcom',
             board: 'canoe',
-            displaySocCode: 'SM8950',
+            displaySocCode: 'SM9999',
             vendor: '',
             targetTag: 'unknown',
             hexagonArch: '',
@@ -1542,6 +1543,22 @@ void main() {
       expect(localBtn.onPressed, isNotNull);
     },
   );
+
+  test('V85 needs an authorized chipset before recommending an NPU pack', () {
+    const verified = DeviceModelGuideInfo(
+      socModel: 'SM8950',
+      vendor: 'qualcomm',
+      targetTag: 'qnn:v85',
+      supportTier: 'verified',
+    );
+    const unverified = DeviceModelGuideInfo(
+      vendor: 'qualcomm',
+      hexagonArch: 'v85',
+      supportTier: 'detect_only',
+    );
+    expect(verified.chipSupportState, ChipSupportState.supported);
+    expect(unverified.chipSupportState, ChipSupportState.needsAdaptation);
+  });
 
   test(
     'sanitizedHardwareSummary redacts identifier-like, MAC, and malformed ROM strings',

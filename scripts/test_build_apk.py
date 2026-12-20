@@ -1017,6 +1017,7 @@ def test_all_five_real_profiles_resolve_from_templates_and_soc_registry():
         "voxcpm2-npu-v75",
         "voxcpm2-npu-v79",
         "voxcpm2-npu-v81",
+        "voxcpm2-npu-v85",
     }
     by_id = {p["id"]: p for p in profs}
     assert by_id["voxcpm2-core-qcom"]["target_tag"] == "qnn:universal"
@@ -1025,6 +1026,7 @@ def test_all_five_real_profiles_resolve_from_templates_and_soc_registry():
     assert by_id["voxcpm2-npu-v75"]["target_tag"] == "qnn:v75"
     assert by_id["voxcpm2-npu-v79"]["target_tag"] == "qnn:v79"
     assert by_id["voxcpm2-npu-v81"]["target_tag"] == "qnn:v81"
+    assert by_id["voxcpm2-npu-v85"]["target_tag"] == "qnn:v85"
     assert by_id["shell"]["target_tag"] == ""
 
     # Direct selection of internal `_` templates MUST be rejected.
@@ -1062,7 +1064,7 @@ def test_all_five_real_profiles_resolve_from_templates_and_soc_registry():
     assert p_v69.require_16kb_align is True
     assert set(MOD.DEFAULT_FORBID_PERMISSIONS) <= set(p_v69.forbid_permissions)
 
-    # Verify exact resolved fields for Full-NPU v75 / v79 / v81
+    # Verify exact resolved fields for Full-NPU v75 / v79 / v81 / v85
     expected_full_sgs = [
         "voxcpm2.base_lm.p0",
         "voxcpm2.base_lm.p1",
@@ -1070,7 +1072,7 @@ def test_all_five_real_profiles_resolve_from_templates_and_soc_registry():
         "voxcpm2.locdit.b1",
         "voxcpm2.locenc.b1",
     ]
-    for arch_num in (75, 79, 81):
+    for arch_num in (75, 79, 81, 85):
         pid = f"voxcpm2-npu-v{arch_num}"
         p = MOD.resolve_plan(MOD.parse_args(["--profile", pid, "--no-local-config"]))
         assert p.profile_id == pid
@@ -1508,6 +1510,8 @@ def test_qcom_core_profile_multi_arch_discovery_staging_and_doctor(tmp_path: Pat
         "libQnnHtpV79Skel.so",
         "libQnnHtpV81Stub.so",
         "libQnnHtpV81Skel.so",
+        "libQnnHtpV85Stub.so",
+        "libQnnHtpV85Skel.so",
     ]
     assert plan.require_16kb_align is True
     assert plan.require_release_keystore is True
@@ -1522,7 +1526,7 @@ def test_qcom_core_profile_multi_arch_discovery_staging_and_doctor(tmp_path: Pat
                 )
             )
 
-    # 2. Multi-arch discovery & atomic staging with full 5-arch set + untrusted stray .so ignored
+    # 2. Multi-arch discovery & atomic staging with every pair + untrusted stray .so ignored
     rt_full = tmp_path / "rt_full"
     rt_full.mkdir()
     for lib in plan.required_runtime_libs + plan.optional_arch_runtime_libs:
@@ -1872,6 +1876,7 @@ def test_release_naming_and_qcom_core_zip_audit(tmp_path: Path):
         ("voxcpm2-npu-v75", "bellbird-model-v1-sd8gen3-v75.bbpack"),
         ("voxcpm2-npu-v69", "bellbird-model-v1-sd8g1-v69.bbpack"),
         ("voxcpm2-npu-v81", "bellbird-model-v1-sd8eliteg5-v81.bbpack"),
+        ("voxcpm2-npu-v85", "bellbird-model-v1-sd8eliteg6-v85.bbpack"),
     ]
     for prof_id, expected_name in expected_pack_names:
         p_pack_rel = MOD.resolve_plan(
@@ -2081,15 +2086,15 @@ def test_bbpack_recipe_target_matrix(tmp_path):
             "--recipe", name, "--out-dir", str(tmp_path),
         ]))
 
-    matrix = {(a, r): plan(a, r) for a in ("v79", "v81")
+    matrix = {(a, r): plan(a, r) for a in ("v79", "v81", "v85")
               for r in ("voxcpm2-v3", "v3-locenc-mixed")}
-    assert len({x.out_apk for x in matrix.values()}) == 4
-    assert len({x.out_dir for x in matrix.values()}) == 4
+    assert len({x.out_apk for x in matrix.values()}) == len(matrix)
+    assert len({x.out_dir for x in matrix.values()}) == len(matrix)
     for (arch, name), entry in matrix.items():
         meta = MOD.plan_to_dict(entry)["quantization_plan"]
         assert entry.package_name == matrix[arch, "voxcpm2-v3"].package_name
         assert meta["archive"] == (arch == "v79" and name == "voxcpm2-v3")
-        assert meta["soc_model"] == {"v79": "69", "v81": "87"}[arch]
+        assert meta["soc_model"] == {"v79": "69", "v81": "87", "v85": "113"}[arch]
         assert meta["precision"]["locenc"]["o_down"] == (4 if name == "voxcpm2-v3" else 8)
         assert meta["precision"] == matrix["v79", name].quantization_plan["precision"]
         assert len(entry.subgraphs) == 10

@@ -3197,6 +3197,7 @@ mod tests {
         assert_eq!(decode_hexagon_arch_ver(0x8c79), Some(79));
         assert_eq!(decode_hexagon_arch_ver(0x8c73), Some(73));
         assert_eq!(decode_hexagon_arch_ver(0x8c81), Some(81));
+        assert_eq!(decode_hexagon_arch_ver(0x8c85), Some(85));
         assert_eq!(decode_hexagon_arch_ver(0), None);
         assert_eq!(decode_hexagon_arch_ver(0x8cff), None);
 

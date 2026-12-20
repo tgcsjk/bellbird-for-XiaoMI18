@@ -184,6 +184,27 @@ class DeviceModelGuideTest {
     }
 
     @Test
+    fun xiaomi18MatchesV85ButDoesNotAcceptGen5Identity() {
+        val device = resolveDeviceModelGuideInfo(
+            socModel = "SM8950",
+            hardware = "qcom",
+            board = "art",
+            sysfsSocId = 735,
+        )
+        assertEquals("SM8950", device.displaySocCode)
+        assertEquals("qnn:v85", device.targetTag)
+        assertEquals("v85", device.hexagonArch)
+        assertEquals(Target.V85, Target.fromTag(device.targetTag))
+        assertEquals("verified", device.supportTier)
+        assertEquals(CHIP_SUPPORT_SUPPORTED, device.chipSupportState)
+        assertEquals("", device.recommendedPackFilename)
+        val conflict = resolveDeviceModelGuideInfo(
+            socModel = "SM8950", hardware = "qcom", board = "art", sysfsSocId = 660,
+        )
+        assertEquals(CHIP_SUPPORT_NEEDS_ADAPTATION, conflict.chipSupportState)
+    }
+
+    @Test
     fun crossSignalConflictAndNumericOnlyFailClosed() {
         // Non-Qualcomm token + stray Qualcomm soc_id MUST NOT promote to supported SM8750.
         val mtkConflict = resolveDeviceModelGuideInfo(
@@ -214,9 +235,9 @@ class DeviceModelGuideTest {
         )
         assertEquals(CHIP_SUPPORT_NEEDS_ADAPTATION, numericOnly.chipSupportState)
 
-        // Unknown Qualcomm SM8950 on a board containing gs101_dev MUST stay Qualcomm needs_adaptation, not Google.
+        // Unknown Qualcomm SM9999 on a board containing gs101_dev MUST stay Qualcomm needs_adaptation, not Google.
         val qcomBoardNotGoogle = resolveDeviceModelGuideInfo(
-            socModel = "SM8950",
+            socModel = "SM9999",
             hardware = "qcom",
             board = "gs101_dev",
         )
@@ -400,7 +421,7 @@ class DeviceModelGuideTest {
         }
 
         val unknownSm = resolveDeviceModelGuideInfo(
-            socModel = "SM8950",
+            socModel = "SM9999",
             hardware = "qcom",
             board = "pineapple_next",
         )
@@ -409,7 +430,7 @@ class DeviceModelGuideTest {
         assertEquals("unknown", unknownSm.supportTier)
         assertEquals(CHIP_SUPPORT_NEEDS_ADAPTATION, unknownSm.chipSupportState)
         assertEquals("", unknownSm.unsupportedReason)
-        assertEquals("SM8950", unknownSm.displaySocCode)
+        assertEquals("SM9999", unknownSm.displaySocCode)
         assertEquals(MODEL_GUIDE_OTHER_URL, unknownSm.downloadUrl)
 
         val emptyProps = resolveDeviceModelGuideInfo(

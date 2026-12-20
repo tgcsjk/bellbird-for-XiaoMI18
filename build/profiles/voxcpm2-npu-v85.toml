@@ -1,0 +1,17 @@
+# Xiaomi 18, SM8950. Use the QAIRT 2.53 V85 runtime and graphs built for soc_model=113.
+extends = "_voxcpm2_qnn_full"
+
+[profile]
+id = "voxcpm2-npu-v85"
+name = "VoxCPM2 2.0B Full-NPU (Hexagon v85 · Snapdragon 8 Elite Gen 6)"
+description = "SM8950 build with five V85 graphs and voice cloning."
+version_suffix = "voxcpm2-fullnpu-v85"
+artifact_stem = "VoxCPM2-FullNPU-v85"
+release_chip_slug = "sd8eliteg6-v85"
+default_version = "v1.0.0-beta.7"
+default_build_number = 7
+
+[accel]
+hexagon_arch = "v85"
+graph_dirs = ["target/htp/v85"]
+runtime_libs_dir = "target/qnn-runtime/v85"

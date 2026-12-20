@@ -65,7 +65,7 @@ class DeviceModelGuideInfo {
   final bool engineReady;
   final int appVersionCode;
 
-  static const Set<String> _w4a16Arches = {'v73', 'v75', 'v79', 'v81'};
+  static const Set<String> _w4a16Arches = {'v73', 'v75', 'v79', 'v81', 'v85'};
 
   /// Effective chipset support classification, falling back to derivation from
   /// `vendor` / `hexagonArch` / `targetTag` / `supportTier` when omitted.
@@ -101,10 +101,7 @@ class DeviceModelGuideInfo {
     }
     final isW4a16 =
         _w4a16Arches.contains(cleanArch) ||
-        cleanTag == 'qnn:v73' ||
-        cleanTag == 'qnn:v75' ||
-        cleanTag == 'qnn:v79' ||
-        cleanTag == 'qnn:v81';
+        _w4a16Arches.any((arch) => cleanTag == 'qnn:$arch');
     if (isW4a16 && (cleanTier == 'verified' || cleanTier == 'compat')) {
       return ChipSupportState.supported;
     }

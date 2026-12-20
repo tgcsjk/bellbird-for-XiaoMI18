@@ -397,7 +397,7 @@ def _load_soc_registry_hexagon_arches(
 def _parse_hexagon_arch_num(raw: str) -> int:
     m = HEXAGON_ARCH_REGEX.fullmatch(raw.strip())
     if not m:
-        raise ValueError(f"Invalid hexagon_arch {raw!r}: expected e.g. 'v69', 'v75', 'v79', 'v81'")
+        raise ValueError(f"Invalid hexagon_arch {raw!r}: expected e.g. 'v69', 'v75', 'v79', 'v81', 'v85'")
     return int(m.group(1))
 
 
@@ -460,7 +460,7 @@ def _resolve_qnn_soc_fields(
     if not hexagon_arch:
         raise ValueError(
             "accel.backend='qnn' requires a registered accel.hexagon_arch "
-            "(e.g. 'v69', 'v75', 'v79', 'v81', or 'universal') from crates/voice-hal/soc_registry.toml"
+            "(e.g. 'v69', 'v75', 'v79', 'v81', 'v85', or 'universal') from crates/voice-hal/soc_registry.toml"
         )
 
     arches = _load_soc_registry_hexagon_arches(registry_path)

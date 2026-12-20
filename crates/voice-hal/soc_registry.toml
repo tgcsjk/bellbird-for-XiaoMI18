@@ -61,6 +61,15 @@ native_w4a16 = true
 preferred_weight_bits = 4
 example_socs = "SM8850 (Snapdragon 8 Elite Gen 5)"
 
+[[hexagon_arch]]
+arch = 85
+target_tag = "qnn:v85"
+# QAIRT 2.53, Supported Snapdragon devices: SM8950 = 113 (SM8975 = 103).
+default_qnn_soc_model = 113
+native_w4a16 = true
+preferred_weight_bits = 4
+example_socs = "SM8950 (Snapdragon 8 Elite Gen 6)"
+
 # --- Real-silicon verified Qualcomm Snapdragon flagship SoCs ---
 
 [[soc]]
@@ -143,6 +152,22 @@ backend = "qnn"
 target_tag = "qnn:v81"
 hexagon_arch = 81
 status = "compat"
+
+# Xiaomi 18 (Android 17), real-silicon validation on 2026-12-21:
+# ro.soc.model=SM8950, soc0/soc_id=735, qnn-htp-v85; FullAccel with all five
+# V85 graphs verified in a foreground app and via Android system TTS.
+# Linux include/dt-bindings/arm/qcom,ids.h: QCOM_ID_SM8950.
+[[soc]]
+id = "sm8950"
+vendor = "qualcomm"
+marketing_name = "Snapdragon 8 Elite Gen 6"
+model_tokens = ["SM8950"]
+soc_ids = [735]
+qnn_soc_model = 113
+backend = "qnn"
+target_tag = "qnn:v85"
+hexagon_arch = 85
+status = "verified"
 
 # --- Newly registered Snapdragon 8s / 7-series (detect_only until community verification) ---
 
