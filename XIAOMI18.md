@@ -3,6 +3,8 @@
 本分支在原版 Bellbird 上补齐了 **小米 18 / 骁龙 8 Elite Gen 6（SM8950，Hexagon V85）** 的离线 Full-NPU 朗读支持。已在真机（Xiaomi 18，型号 `M261DB`，Android 17 / SDK 37）上完成端到端验证。
 
 > **当前仓库仅推送源码。** 已构建的 APK 和模型资产没有上传到本仓库的 Releases；如需安装包或模型，请按“从源码构建”自行生成，或联系分支维护者。下面的硬件与验证数据对应本分支代码在真机上的实测构建。
+>
+> 接手维护的 Agent 请先读 [HANDOFF.md](HANDOFF.md)。
 
 ## 适配内容
 
@@ -16,7 +18,7 @@
   - `voxcpm2.locdit.b1`
   - `voxcpm2.locenc.b1`
 
-运行环境：QAIRT / QNN `2.53.0`，ONNX Runtime `1.32.0`，`onnxruntime-qnn` `2.9.0`，ONNX IR `10`。
+运行环境：QAIRT / QNN `2.53.0`；离线导出/编译使用 Python `onnxruntime 1.32.0` + `onnxruntime-qnn 2.9.0`；Android APK 内的运行库来自 `onnxruntime-android-qnn` AAR `1.29.0` 与 `qnn-runtime 2.53.0` AAR；ONNX IR `10`。
 
 ## 真机验证结果
 
